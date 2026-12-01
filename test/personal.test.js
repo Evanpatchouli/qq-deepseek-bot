@@ -43,7 +43,7 @@ test("preferences and subscriptions upgrade in place and survive backup, restore
 test("each named preference validates, updates and deletes only the authenticated user's value", (t) => {
   const store = database(t);
   for (const [name, value] of [["时区", "Mars/Home"], ["时区", "+08:00"], ["城市", "  "], ["城市", "a".repeat(101)],
-    ["生活", "x\ny"], ["生活", "x".repeat(201)], ["生活;SQL", "x"]]) {
+    ["生活", "x\ny"], ["生活", "x".repeat(201)], ["生活;SQL", "x"], ["回复方式", "随便"]]) {
     assert.throws(() => store.setPreference("alice", name, value));
   }
   store.setPreference("alice", "时区", "America/New_York");

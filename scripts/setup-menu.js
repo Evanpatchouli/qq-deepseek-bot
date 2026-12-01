@@ -11,7 +11,7 @@ if (!appId || !appSecret) {
 }
 
 const tokenManager = new TokenManager();
-const api = new ApiClient();
+const api = new ApiClient({ baseUrl: "https://api.bot.qq.com" });
 const accessToken = await tokenManager.getAccessToken(appId, appSecret);
 
 const menu = {
@@ -70,6 +70,11 @@ const menu = {
           type: "send_message",
           name: "清空对话",
           send_message: "/reset",
+        },
+        {
+          type: "send_message",
+          name: "回复方式",
+          send_message: "/prefs 回复方式",
         },
         {
           type: "send_message",

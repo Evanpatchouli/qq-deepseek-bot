@@ -9,11 +9,13 @@ import {
 import { createMessageQueue } from "./message-queue.js";
 import { formatDeepSeekBalance } from "./balance.js";
 import { RecordInputError, recordLabel, RecordTurn, savedStatus } from "./records.js";
-import { handlePersonalCommand } from "./preferences.js";
+import { defaultReplyFormat, handlePersonalCommand } from "./preferences.js";
 import { encodeQQVoice, MediaInputError, readQQMedia } from "./media.js";
 
 const GROUP_AND_C2C_INTENT = 1 << 25;
 const MARKDOWN_FORMAT_ERRORS = new Set([40034011, 40034124]);
+const KEYBOARD_FORMAT_ERRORS = new Set([40034029, 40034106, 40034108, 40034109]);
+const REPLY_FORMAT_LABELS = { voice: "语音", text: "文本", auto: "自动" };
 
 function supportsMarkdown(content) {
   if (/`|^ {0,3}~{3,}|<!--|<\/?[a-z][a-z\d-]*(?=[\s/>])/im.test(content)) return false;
@@ -45,6 +47,29 @@ async function sendReply(bot, msg, content) {
     }
   }
   return sendPlainText(bot, target, reply);
+}
+
+async function sendReplyFormatCard(bot, msg, current = "auto") {
+  const target = { ...msg.replyTarget, msgId: msg.messageId };
+  const label = REPLY_FORMAT_LABELS[current];
+  const buttons = Object.entries(REPLY_FORMAT_LABELS).map(([format, name]) => ({
+    id: `reply-format-${format}`,
+    render_data: { label: name, style: format === current ? 1 : 0 },
+    action: {
+      type: 2,
+      data: `/prefs 回复方式 ${name}`,
+      enter: true,
+      permission: { type: 0, specify_user_ids: [msg.senderId] },
+    },
+  }));
+  const content = `## 默认回复方式\n\n当前：**${label}**\n\n按钮只填入指令时，点发送即可。`;
+  try {
+    return await bot.sendMarkdown(target, content, { keyboard: { content: { rows: [{ buttons }] } } });
+  } catch (error) {
+    if (!MARKDOWN_FORMAT_ERRORS.has(error?.bizCode) && !KEYBOARD_FORMAT_ERRORS.has(error?.bizCode)) throw error;
+    console.warn("[qq] reply format keyboard rejected", { code: error.bizCode });
+    return sendPlainText(bot, target, `当前默认回复方式：${label}\n请选择一条指令发送：\n${buttons.map(({ action }) => action.data).join("\n")}`);
+  }
 }
 
 async function sendVoiceReply(bot, ai, msg, answer) {
@@ -165,7 +190,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     if (text === "/help") {
       await replyCommand(
-        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。想听语音回答，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
+        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。私聊「更多 → 回复方式」可选择默认语音、文本或自动。只想让这次回复用语音，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
       );
       return;
     }
@@ -200,6 +225,15 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     const startedAt = Date.now();
     try {
+      if (/^\/prefs\s+回复方式$/u.test(text)) {
+        if (msg.kind !== "c2c") {
+          await replyWithoutNewReferences("默认回复方式请在与 Qgent 的 QQ 私聊中设置。");
+        } else {
+          memory.clearRecordReferences(key, requestId);
+          await sendReplyFormatCard(bot, msg, defaultReplyFormat(store, msg.senderId));
+        }
+        return;
+      }
       const personalReply = handlePersonalCommand({ text, userId: msg.senderId, requestId, store,
         isC2C: msg.kind === "c2c", weatherAvailable: Boolean(ai.weather?.apiKey), defaultLocation: ai.defaultLocation });
       if (personalReply !== null) {
@@ -241,8 +275,9 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         await replyCommand(voiceCommand ? "在 /voice 后面加上你的问题，我会用语音回复。" : "这条附件暂时读不了，请试试发图片、QQ 语音或文字。");
         return;
       }
-      const format = voiceCommand ? "voice" : requestedReplyFormat(text) ?? requestedReplyFormat(transcript)
-        ?? (transcript ? "voice" : undefined);
+      const requestedFormat = voiceCommand ? "voice" : requestedReplyFormat(text) ?? requestedReplyFormat(transcript);
+      const format = requestedFormat ?? (msg.kind === "c2c" ? defaultReplyFormat(store, msg.senderId) : undefined)
+        ?? (transcript ? "voice" : "text");
       let voiceReply = format === "voice";
       const history = memory.get(key);
       const recordTurn = new RecordTurn(prompt, lastRecords?.references);
@@ -254,7 +289,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         prompt,
         images,
         voiceReply,
-        onVoiceReply: format === undefined ? () => { voiceReply = true; } : undefined,
+        onReplyFormat: requestedFormat === undefined ? (selected) => { voiceReply = selected === "voice"; } : undefined,
         userId: msg.senderId,
         requestId,
         recordTurn,
@@ -266,7 +301,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       const historyPrompt = voiceCommand ? `/voice ${prompt}` : prompt;
       const memoryPrompt = images.length ? `［收到 ${images.length} 张图片］${historyPrompt ? `\n${historyPrompt}` : ""}` : historyPrompt;
       memory.appendTurn(key, memoryPrompt, answer, { ...recordTurn.state, requestId });
-      if (voiceReply) await sendVoiceReply(bot, ai, msg, answer);
+      if (voiceReply && !recordTurn.state.deletion) await sendVoiceReply(bot, ai, msg, answer);
       else await sendReply(bot, msg, answer);
 
       state.messagesProcessed += 1;

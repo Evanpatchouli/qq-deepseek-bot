@@ -1,20 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { dispatchEvent, pcmToWav } from "@tencent-connect/qqbot-nodejs/protocol";
 import { isSilk } from "silk-wasm";
 import { DeepSeekClient } from "../src/deepseek.js";
 import { ConversationMemory } from "../src/memory.js";
 import { createQQBot } from "../src/qqbot.js";
 import { encodeQQVoice } from "../src/media.js";
+import { QgentStore } from "../src/storage.js";
 
 const pcm = Buffer.alloc(24_000 * 2);
 const wav = pcmToWav(pcm, 24_000);
 const photo = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 
-function setup(t, getMedia, respond = () => "收到，**这是回答**。") {
+function setup(t, getMedia, { respond = () => "收到，**这是回答**。", store } = {}) {
   const requests = [];
   const llm = [];
-  const ai = new DeepSeekClient({ apiKey: "deepseek-test", baseURL: "https://api.deepseek.com", model: "deepseek-v4-pro", systemPrompt: "test" });
+  const ai = new DeepSeekClient({ apiKey: "deepseek-test", baseURL: "https://api.deepseek.com", model: "deepseek-v4-pro", systemPrompt: "test", store });
   ai.client.responses.create = async (request) => {
     llm.push(request);
     return { output_text: respond(request) };
@@ -154,7 +158,7 @@ test("a clarification can keep the original voice request without carrying it to
   const greeting = "你好呀，很高兴认识你！";
   const h = setup(t, ({ pathname }) => {
     if (pathname === "/v1/tools/tts") return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
-  }, ({ input, instructions }) => {
+  }, { respond({ input, instructions }) {
     assert.match(instructions, /答复发送到当前会话/);
     switch (input.at(-1).content) {
       case initial:
@@ -162,16 +166,16 @@ test("a clarification can keep the original voice request without carrying it to
         return "你好！";
       case clarification:
         assert.ok(input.some((item) => item.role === "user" && item.content === initial));
-        assert.match(instructions, /随后只澄清对象、地点、内容或补充细节，沿用语音/);
+        assert.match(instructions, /随后只澄清对象、地点、内容或补充细节，沿用该方式/);
         return `[[QGENT_VOICE]]\n${greeting}`;
       case "用语音说，等等，还是用文字回复吧":
         assert.doesNotMatch(instructions, /\[\[QGENT_VOICE\]\]/);
         return "[[QGENT_VOICE]]\n这次给你文字。";
       default:
-        assert.match(instructions, /已经换了话题.*用文字/);
+        assert.match(instructions, /本轮默认发文字.*换了话题.*用本轮的默认方式/);
         return "这是另一个话题的回答。";
     }
-  });
+  } });
 
   for (const [index, content] of [initial, clarification, "对了，聊聊电影", "用语音说，等等，还是用文字回复吧"].entries()) {
     await h.c2c({ id: `context-${index}`, content });
@@ -182,6 +186,90 @@ test("a clarification can keep the original voice request without carrying it to
     ["你好！", greeting]);
   assert.equal(h.requests.at(-1).body.markdown.content, "这次给你文字。");
   assert.doesNotMatch(JSON.stringify(h.memory.get("c2c:alice")), /QGENT_VOICE/);
+});
+
+test("the private reply-format card reflects the user's default and sends setting commands", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-reply-format-"));
+  const dbPath = path.join(dir, "test.db");
+  const store = new QgentStore({ dbPath });
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const h = setup(t, ({ pathname }) => {
+    if (pathname === "/v1/tools/tts") return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
+  }, { store, respond: ({ input }) => input.at(-1).content === "我在开会，不方便听"
+    ? "[[QGENT_TEXT]]\n给你文字。" : "收到。" });
+
+  const say = (id, content) => h.c2c({ id, content });
+  const lastMessage = () => h.requests.at(-1).body;
+  await say("open-card", "/prefs 回复方式");
+  assert.equal(lastMessage().msg_type, 2);
+  assert.equal(lastMessage().msg_id, "open-card");
+  assert.match(lastMessage().markdown.content, /当前：\*\*自动\*\*/);
+  const buttons = lastMessage().keyboard.content.rows[0].buttons;
+  assert.deepEqual(buttons.map(({ render_data }) => render_data), [
+    { label: "语音", style: 0 }, { label: "文本", style: 0 }, { label: "自动", style: 1 },
+  ]);
+  for (const { action, render_data } of buttons) {
+    assert.deepEqual(action, { type: 2, data: `/prefs 回复方式 ${render_data.label}`, enter: true,
+      permission: { type: 0, specify_user_ids: ["alice"] } });
+  }
+  assert.equal(store.getWriteReceipts("alice", "c2c:alice:message:open-card").length, 0);
+
+  await say("set-voice", buttons[0].action.data);
+  assert.equal(h.llm.length, 0);
+  assert.equal(lastMessage().msg_type, 2);
+  assert.equal(lastMessage().keyboard, undefined);
+  assert.match(lastMessage().markdown.content, /默认使用语音回复/);
+  await say("reset", "/reset");
+  const reopened = new QgentStore({ dbPath });
+  try { assert.equal(reopened.preferenceValue("alice", "回复方式"), "语音"); } finally { reopened.close(); }
+  await say("ordinary", "说个笑话");
+  assert.equal(lastMessage().msg_type, 7);
+  assert.match(h.llm.at(-1).instructions, /本轮默认发语音/);
+
+  await say("quiet", "我在开会，不方便听");
+  assert.equal(lastMessage().markdown.content, "给你文字。");
+  await say("one-time-text", "请用文字回复");
+  assert.equal(lastMessage().msg_type, 2);
+  assert.equal(store.preferenceValue("alice", "回复方式"), "语音");
+  await h.c2c({ id: "bob", content: "说个笑话", author: { user_openid: "bob" } });
+  assert.equal(lastMessage().msg_type, 2);
+  assert.equal(store.preferenceValue("bob", "回复方式"), undefined);
+  await h.group({ id: "group-normal", content: "说个笑话" });
+  assert.equal(lastMessage().msg_type, 2);
+
+  await say("set-text", buttons[1].action.data);
+  assert.match(lastMessage().markdown.content, /默认使用文本回复/);
+  await say("set-voice", buttons[0].action.data);
+  assert.equal(store.preferenceValue("alice", "回复方式"), "文本");
+  await say("open-card", "/prefs 回复方式");
+  assert.match(lastMessage().markdown.content, /当前：\*\*文本\*\*/);
+  assert.equal(lastMessage().keyboard.content.rows[0].buttons[1].render_data.style, 1);
+  await h.group({ id: "group-card", content: "/prefs 回复方式" });
+  assert.match(lastMessage().markdown.content, /QQ 私聊中设置/);
+  assert.equal(lastMessage().keyboard, undefined);
+  await h.group({ id: "group-setting", content: buttons[0].action.data });
+  assert.match(lastMessage().markdown.content, /QQ 私聊中设置/);
+  assert.equal(store.preferenceValue("alice", "回复方式"), "文本");
+
+  const attachments = [{ content_type: "voice", asr_refer_text: "说个笑话" }];
+  await h.c2c({ id: "voice-input", attachments });
+  assert.equal(lastMessage().msg_type, 2);
+  await say("one-time-voice", "/voice 说个笑话");
+  assert.equal(lastMessage().msg_type, 7);
+  await say("auto", buttons[2].action.data);
+  assert.match(lastMessage().markdown.content, /已恢复自动/);
+  await h.c2c({ id: "auto-voice-input", attachments });
+  assert.equal(lastMessage().msg_type, 7);
+});
+
+test("a rejected settings keyboard falls back to copyable commands", async (t) => {
+  const h = setup(t, ({ body }) => {
+    if (body?.keyboard) return Response.json({ code: 40034106, message: "unsupported button" }, { status: 400 });
+  });
+  await h.c2c({ content: "/prefs 回复方式" });
+  assert.equal(h.llm.length, 0);
+  assert.deepEqual(h.requests.map(({ body }) => body.msg_type), [2, 0]);
+  assert.equal(h.requests.at(-1).body.content, "当前默认回复方式：自动\n请选择一条指令发送：\n/prefs 回复方式 语音\n/prefs 回复方式 文本\n/prefs 回复方式 自动");
 });
 
 test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {

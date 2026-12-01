@@ -250,7 +250,7 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 
 - **图片和表情包**。直接发图，或配文字问“图里写了什么？”。图片请求使用 `deepseek-flash`，纯文本请求沿用 `DEEPSEEK_MODEL`。支持 JPEG、PNG、GIF 和 WebP，每条消息最多 3 张，单张不超过 4 MiB。QQ 有下发图片附件时会读取画面，仅下发表情名称时按名称回应。QQ 内置表情会转换成可读的表情符号或名称。[DeepSeek 图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
 - **语音提问**。直接发 QQ 语音。Qgent 优先用 QQ 提供的 WAV，必要时尝试原始 SILK，调用 DeepSeek 转写。识别失败时使用 QQ 随消息提供的参考转写，语音无法读取时会提示重发。DeepSeek 转写支持最长 120 秒和 8 MiB 的音频。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)
-- **语音回复**。语音提问默认收到语音回复。文字提问时可直接说“请用语音讲个小故事”或“把刚才的回答读给我听”，也可发送 `/voice 讲个小故事`。继续同一件事、只澄清对象或补充细节时，Qgent 可沿用前面明确要求的语音方式。换话题、要求文字或表示不方便听时，使用文字。回答通过 DeepSeek 朗读并以 QQ 语音条发送，失败时会给文字版。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
+- **语音回复**。自动模式下，语音提问默认收到语音回复，文字提问默认收到文字回复。私聊可在「更多」设置默认方式。单条消息仍可说“请用语音讲个小故事”“把刚才的回答读给我听”或“请用文字回复”，也可发送 `/voice 讲个小故事`。同一件事的澄清会尽量沿用已明确的方式，换话题后回到默认设置。表示不方便听时会回文字。语音发送失败会给文字版，删除预览和确认码以文字展示。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
 
 群聊沿用 `@机器人` 规则。图片和音频会提交给配置的 DeepSeek 服务处理，原始媒体留在当次请求，会话历史仅保留图片占位和语音转写。使用代理时，代理也需支持 Responses 图片输入及 `/v1/tools/asr`、`/v1/tools/tts`。这些功能使用现有的 DeepSeek 配置，无需新增环境变量或数据库迁移。
 
@@ -359,6 +359,8 @@ HISTORY_TTL_MINUTES=120
 /prefs 城市 西安
 /prefs 删除 穿衣
 ```
+
+在私聊中发送 `/prefs 回复方式` 可查看当前设置并打开选择卡片。也可直接发送 `/prefs 回复方式 语音`、`/prefs 回复方式 文本` 或 `/prefs 回复方式 自动`。`/reset` 或服务重启后仍保留该偏好。
 
 每个 QQ 用户可保存 12 项。生活偏好按自定名称单独维护。时区使用 IANA 名称，决定相对日期、未指定日期的记账与小确幸、回顾和新提醒的默认时区。已登记的提醒及天气订阅沿用登记时的设置。模型可用只读工具 `qgent_get_preferences` 获取当前用户的相关偏好。在群内请求展示偏好或回顾时，回复对该群可见。
 
@@ -690,10 +692,11 @@ chmod +x setup-menu.sh
 ├─ 余额查询
 ├─ 调查
 ├─ 清空对话
+├─ 回复方式
 └─ 帮助
 ```
 
-自定义菜单主要用于 QQ 单聊窗口。
+自定义菜单出现在 QQ 单聊窗口。点击「更多 → 回复方式」，发送 QQ 填入的指令，即可看到当前模式和「语音」「文本」「自动」三个按钮。支持自动提交的 QQ 客户端中，点击按钮即可保存，Qgent 会用文字确认。按钮只填入指令时，再点发送即可。[QQ 自定义菜单接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_menu.put.html) · [QQ 单聊内嵌按钮](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
 
 群聊中的类似功能应使用 QQ 指令面板，而不是单聊自定义菜单。
 

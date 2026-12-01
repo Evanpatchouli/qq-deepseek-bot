@@ -2,7 +2,8 @@ import { reminderLocalTime } from "./reminders.js";
 
 export class PreferenceInputError extends Error {}
 
-const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。";
+const REPLY_FORMAT_PREFERENCE = "回复方式";
+const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。私聊可用 /prefs 回复方式 打开设置卡片。";
 const weatherHelp = "发送 /weather 查看订阅，/weather on 08:00 杭州 每天在本人私聊检查一次天气，/weather off 取消。省略城市时使用已保存的城市或配置的默认地点。";
 const weatherResults = {
   waiting: "等待下一次检查。", checking: "本次检查尚未取得结果。",
@@ -32,6 +33,10 @@ export function checkPreference(name, value) {
   }
   const text = value.trim();
   if (name === "城市") return checkCity(text);
+  if (name === REPLY_FORMAT_PREFERENCE) {
+    if (text === "文字") return "文本";
+    if (!["语音", "文本", "自动"].includes(text)) throw new PreferenceInputError("回复方式可设为语音、文本或自动。");
+  }
   if (name === "时区") {
     try {
       if (!/^[A-Za-z][A-Za-z0-9_+/\-]*$/u.test(text)) throw new RangeError();
@@ -43,8 +48,16 @@ export function checkPreference(name, value) {
   return text;
 }
 
+export function defaultReplyFormat(store, userId) {
+  const preference = store?.preferenceValue(userId, REPLY_FORMAT_PREFERENCE);
+  if (preference === "语音") return "voice";
+  if (preference === "文本" || preference === "文字") return "text";
+}
+
 function preferenceCommand(text) {
   if (text === "/prefs" || text === "查看我的偏好") return { action: "list" };
+  const replyShortcut = /^默认使用(语音|文本)回复$/u.exec(text);
+  if (replyShortcut) return { action: "set", name: REPLY_FORMAT_PREFERENCE, value: replyShortcut[1] };
   if (/^\/prefs(?:\s|$)/u.test(text)) {
     const remove = /^\/prefs\s+删除\s+(\S+)$/u.exec(text);
     if (remove) return { action: "delete", name: remove[1] };
@@ -65,6 +78,7 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
   const command = preferenceCommand(text);
   const weatherCommand = /^\/weather(?:\s|$)/u.test(text);
   if (!command && !weatherCommand) return null;
+  if (command?.name === REPLY_FORMAT_PREFERENCE && !isC2C) return "默认回复方式请在与 Qgent 的 QQ 私聊中设置。";
   let operation = weatherCommand ? "qgent_weather_subscription" : "qgent_get_preferences";
   function write(name, args, execute) {
     operation = name;
@@ -80,7 +94,12 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
     } else if (command?.action === "set") {
       const { name, value } = command;
       write("qgent_set_preference", { name, value }, () => store.setPreference(userId, name, value));
-      answer = "已保存长期偏好「" + name + "」。";
+      if (name === REPLY_FORMAT_PREFERENCE) {
+        const mode = store.preferenceValue(userId, name);
+        answer = mode === "自动" ? "已恢复自动选择回复方式。" : `默认使用${mode}回复。对某一条消息仍可临时指定。`;
+      } else {
+        answer = "已保存长期偏好「" + name + "」。";
+      }
     } else if (command?.action === "delete") {
       const { name } = command;
       write("qgent_delete_preference", { name }, () => store.deletePreference(userId, name));
