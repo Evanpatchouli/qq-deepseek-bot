@@ -360,7 +360,7 @@ HISTORY_TTL_MINUTES=120
 /prefs 删除 穿衣
 ```
 
-在私聊中发送 `/prefs 回复方式` 可查看当前设置并打开选择卡片。也可直接发送 `/prefs 回复方式 语音`、`/prefs 回复方式 文本` 或 `/prefs 回复方式 自动`。`/reset` 或服务重启后仍保留该偏好。
+在私聊中发送 `/reply-format` 可查看当前设置并打开选择卡片。也可直接发送 `/reply-format-voice`、`/reply-format-text` 或 `/reply-format-auto`。打开卡片和保存设置由 Qgent 直接处理。`/reset` 或服务重启后仍保留该偏好。
 
 每个 QQ 用户可保存 12 项。生活偏好按自定名称单独维护。时区使用 IANA 名称，决定相对日期、未指定日期的记账与小确幸、回顾和新提醒的默认时区。已登记的提醒及天气订阅沿用登记时的设置。模型可用只读工具 `qgent_get_preferences` 获取当前用户的相关偏好。在群内请求展示偏好或回顾时，回复对该群可见。
 

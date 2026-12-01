@@ -3,7 +3,8 @@ import { reminderLocalTime } from "./reminders.js";
 export class PreferenceInputError extends Error {}
 
 const REPLY_FORMAT_PREFERENCE = "回复方式";
-const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。私聊可用 /prefs 回复方式 打开设置卡片。";
+export const REPLY_FORMAT_LABELS = { voice: "语音", text: "文本", auto: "自动" };
+const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。私聊可用 /reply-format 打开设置卡片。";
 const weatherHelp = "发送 /weather 查看订阅，/weather on 08:00 杭州 每天在本人私聊检查一次天气，/weather off 取消。省略城市时使用已保存的城市或配置的默认地点。";
 const weatherResults = {
   waiting: "等待下一次检查。", checking: "本次检查尚未取得结果。",
@@ -56,6 +57,11 @@ export function defaultReplyFormat(store, userId) {
 
 function preferenceCommand(text) {
   if (text === "/prefs" || text === "查看我的偏好") return { action: "list" };
+  if (text.startsWith("/reply-format-")) {
+    const format = text.slice("/reply-format-".length);
+    if (!Object.hasOwn(REPLY_FORMAT_LABELS, format)) return { action: "help" };
+    return { action: "set", name: REPLY_FORMAT_PREFERENCE, value: REPLY_FORMAT_LABELS[format] };
+  }
   const replyShortcut = /^默认使用(语音|文本)回复$/u.exec(text);
   if (replyShortcut) return { action: "set", name: REPLY_FORMAT_PREFERENCE, value: replyShortcut[1] };
   if (/^\/prefs(?:\s|$)/u.test(text)) {

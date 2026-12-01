@@ -200,7 +200,7 @@ test("the private reply-format card reflects the user's default and sends settin
 
   const say = (id, content) => h.c2c({ id, content });
   const lastMessage = () => h.requests.at(-1).body;
-  await say("open-card", "/prefs 回复方式");
+  await say("open-card", "/reply-format");
   assert.equal(lastMessage().msg_type, 2);
   assert.equal(lastMessage().msg_id, "open-card");
   assert.match(lastMessage().markdown.content, /当前：\*\*自动\*\*/);
@@ -208,11 +208,16 @@ test("the private reply-format card reflects the user's default and sends settin
   assert.deepEqual(buttons.map(({ render_data }) => render_data), [
     { label: "语音", style: 0 }, { label: "文本", style: 0 }, { label: "自动", style: 1 },
   ]);
-  for (const { action, render_data } of buttons) {
-    assert.deepEqual(action, { type: 2, data: `/prefs 回复方式 ${render_data.label}`, enter: true,
+  for (const [index, format] of ["voice", "text", "auto"].entries()) {
+    assert.deepEqual(buttons[index].action, { type: 2, data: `/reply-format-${format}`, enter: true,
       permission: { type: 0, specify_user_ids: ["alice"] } });
   }
   assert.equal(store.getWriteReceipts("alice", "c2c:alice:message:open-card").length, 0);
+
+  store.saveMessageResult("alice", "c2c:alice:message:old-menu", "没有找到这项偏好。");
+  await say("old-menu", "/prefs+回复方式");
+  assert.match(lastMessage().markdown.content, /当前：\*\*自动\*\*/);
+  assert.ok(lastMessage().keyboard);
 
   await say("set-voice", buttons[0].action.data);
   assert.equal(h.llm.length, 0);
@@ -244,7 +249,7 @@ test("the private reply-format card reflects the user's default and sends settin
   await say("open-card", "/prefs 回复方式");
   assert.match(lastMessage().markdown.content, /当前：\*\*文本\*\*/);
   assert.equal(lastMessage().keyboard.content.rows[0].buttons[1].render_data.style, 1);
-  await h.group({ id: "group-card", content: "/prefs 回复方式" });
+  await h.group({ id: "group-card", content: "/prefs+回复方式" });
   assert.match(lastMessage().markdown.content, /QQ 私聊中设置/);
   assert.equal(lastMessage().keyboard, undefined);
   await h.group({ id: "group-setting", content: buttons[0].action.data });
@@ -256,8 +261,12 @@ test("the private reply-format card reflects the user's default and sends settin
   assert.equal(lastMessage().msg_type, 2);
   await say("one-time-voice", "/voice 说个笑话");
   assert.equal(lastMessage().msg_type, 7);
+  const aiCalls = h.llm.length;
+  await say("old-button", "/prefs+回复方式+语音");
+  assert.match(lastMessage().markdown.content, /默认使用语音回复/);
   await say("auto", buttons[2].action.data);
   assert.match(lastMessage().markdown.content, /已恢复自动/);
+  assert.equal(h.llm.length, aiCalls);
   await h.c2c({ id: "auto-voice-input", attachments });
   assert.equal(lastMessage().msg_type, 7);
 });
@@ -266,10 +275,10 @@ test("a rejected settings keyboard falls back to copyable commands", async (t) =
   const h = setup(t, ({ body }) => {
     if (body?.keyboard) return Response.json({ code: 40034106, message: "unsupported button" }, { status: 400 });
   });
-  await h.c2c({ content: "/prefs 回复方式" });
+  await h.c2c({ content: "/reply-format" });
   assert.equal(h.llm.length, 0);
   assert.deepEqual(h.requests.map(({ body }) => body.msg_type), [2, 0]);
-  assert.equal(h.requests.at(-1).body.content, "当前默认回复方式：自动\n请选择一条指令发送：\n/prefs 回复方式 语音\n/prefs 回复方式 文本\n/prefs 回复方式 自动");
+  assert.equal(h.requests.at(-1).body.content, "当前默认回复方式：自动\n请选择一条指令发送：\n语音：/reply-format-voice\n文本：/reply-format-text\n自动：/reply-format-auto");
 });
 
 test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {

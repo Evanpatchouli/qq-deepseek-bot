@@ -74,7 +74,7 @@ const menu = {
         {
           type: "send_message",
           name: "回复方式",
-          send_message: "/prefs 回复方式",
+          send_message: "/reply-format",
         },
         {
           type: "send_message",

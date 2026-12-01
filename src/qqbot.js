@@ -9,13 +9,12 @@ import {
 import { createMessageQueue } from "./message-queue.js";
 import { formatDeepSeekBalance } from "./balance.js";
 import { RecordInputError, recordLabel, RecordTurn, savedStatus } from "./records.js";
-import { defaultReplyFormat, handlePersonalCommand } from "./preferences.js";
+import { defaultReplyFormat, handlePersonalCommand, REPLY_FORMAT_LABELS } from "./preferences.js";
 import { encodeQQVoice, MediaInputError, readQQMedia } from "./media.js";
 
 const GROUP_AND_C2C_INTENT = 1 << 25;
 const MARKDOWN_FORMAT_ERRORS = new Set([40034011, 40034124]);
 const KEYBOARD_FORMAT_ERRORS = new Set([40034029, 40034106, 40034108, 40034109]);
-const REPLY_FORMAT_LABELS = { voice: "语音", text: "文本", auto: "自动" };
 
 function supportsMarkdown(content) {
   if (/`|^ {0,3}~{3,}|<!--|<\/?[a-z][a-z\d-]*(?=[\s/>])/im.test(content)) return false;
@@ -57,7 +56,7 @@ async function sendReplyFormatCard(bot, msg, current = "auto") {
     render_data: { label: name, style: format === current ? 1 : 0 },
     action: {
       type: 2,
-      data: `/prefs 回复方式 ${name}`,
+      data: `/reply-format-${format}`,
       enter: true,
       permission: { type: 0, specify_user_ids: [msg.senderId] },
     },
@@ -68,7 +67,8 @@ async function sendReplyFormatCard(bot, msg, current = "auto") {
   } catch (error) {
     if (!MARKDOWN_FORMAT_ERRORS.has(error?.bizCode) && !KEYBOARD_FORMAT_ERRORS.has(error?.bizCode)) throw error;
     console.warn("[qq] reply format keyboard rejected", { code: error.bizCode });
-    return sendPlainText(bot, target, `当前默认回复方式：${label}\n请选择一条指令发送：\n${buttons.map(({ action }) => action.data).join("\n")}`);
+    const commands = buttons.map(({ action, render_data }) => `${render_data.label}：${action.data}`);
+    return sendPlainText(bot, target, `当前默认回复方式：${label}\n请选择一条指令发送：\n${commands.join("\n")}`);
   }
 }
 
@@ -155,9 +155,11 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
   });
 
   const enqueue = createMessageQueue();
-  async function processMessage(msg, text, attachments) {
+  async function processMessage(msg, receivedText, attachments) {
     const key = conversationKey(msg);
     const requestId = `${key}:message:${msg.messageId}`;
+    // QQ can replace spaces in old reply-format menu commands with plus signs.
+    const text = receivedText.replace(/^\/prefs[+\s]+回复方式(?:[+\s]+|$)/u, "/prefs 回复方式 ").trimEnd();
     const replyWithoutNewReferences = (content) => {
       // An older replay or a command can show different IDs from the last AI turn.
       memory.clearRecordReferences(key, requestId);
@@ -167,6 +169,16 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       store?.saveMessageResult(msg.senderId, requestId, content);
       return replyWithoutNewReferences(content);
     };
+    // The settings card always reflects the current preference on redelivery.
+    if (text === "/reply-format" || text === "/prefs 回复方式") {
+      if (msg.kind !== "c2c") {
+        await replyWithoutNewReferences("默认回复方式请在与 Qgent 的 QQ 私聊中设置。");
+      } else {
+        memory.clearRecordReferences(key, requestId);
+        await sendReplyFormatCard(bot, msg, defaultReplyFormat(store, msg.senderId));
+      }
+      return;
+    }
     const cached = store?.getMessageResult(msg.senderId, requestId);
     if (cached) {
       await replyWithoutNewReferences(cached);
@@ -225,15 +237,6 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     const startedAt = Date.now();
     try {
-      if (/^\/prefs\s+回复方式$/u.test(text)) {
-        if (msg.kind !== "c2c") {
-          await replyWithoutNewReferences("默认回复方式请在与 Qgent 的 QQ 私聊中设置。");
-        } else {
-          memory.clearRecordReferences(key, requestId);
-          await sendReplyFormatCard(bot, msg, defaultReplyFormat(store, msg.senderId));
-        }
-        return;
-      }
       const personalReply = handlePersonalCommand({ text, userId: msg.senderId, requestId, store,
         isC2C: msg.kind === "c2c", weatherAvailable: Boolean(ai.weather?.apiKey), defaultLocation: ai.defaultLocation });
       if (personalReply !== null) {
