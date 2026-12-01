@@ -60,24 +60,27 @@ async function sendVoiceReply(bot, ai, msg, answer) {
   return sendReply(bot, msg, `语音暂时发不出去，先给你文字版。\n\n${answer}`);
 }
 
-function requestsVoiceReply(text) {
+function requestedReplyFormat(text) {
   const clauses = text.normalize("NFKC")
     .replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'|`[^`]*`/gu, "")
     .replace(/[^\S\n]+/gu, "")
     .split(/[，,。.!！?？；;：:\n]/u);
 
-  // A request for text can follow a mention of voice in the same message.
-  if (clauses.some((clause) => /(?:别|不要|不用|不需要|无需|不必|请勿)(?:再|给我|用|以|发|回)*(?:QQ)?(?:语音|音频|朗读)/iu.test(clause))) return false;
+  // The latest explicit direction wins when the user changes their mind.
+  for (const clause of clauses.reverse()) {
+    if (/(?:如何|怎样|怎么|为什么|是否|支持|具备|比如|例如)(?:才能|可以|能)?(?:用|以|发|回)?(?:QQ)?(?:语音|音频|朗读|文字)|是什么意思|什么意思/iu.test(clause)) continue;
+    if (/^(?:我|他|她)(?:刚才|已经|之前|想|会|要|可以|能)?(?:用|以|发|回)/u.test(clause)) continue;
 
-  return clauses.some((clause) => {
-    if (/(?:如何|怎样|怎么|为什么|是否|支持|具备|比如|例如)(?:才能|可以|能)?(?:用|以|发|回)?(?:QQ)?(?:语音|音频|朗读)|是什么意思|什么意思/iu.test(clause)) return false;
-    if (/^(?:我|他|她)(?:刚才|已经|之前|想|会|要|可以|能)?(?:用|以|发|回)/u.test(clause)) return false;
+    const negated = /(?:别|不要|不用|不需要|无需|不必|请勿)(?:再|给我|用|以|发|回)*(?:QQ|纯)?(语音|音频|朗读|文字|文本)/iu.exec(clause);
+    if (negated && ["语音", "音频", "朗读"].includes(negated[1])) return "text";
+    if (negated) continue;
+    if (/(?:用|改用|换成|改成|只发|发|回)(?:纯)?(?:文字|文本)(?:回(?:复|答|我)|答复|就[好行]|即可|[吧好吗]|$)/u.test(clause)) return "text";
 
-    const spokenFormat = /(?:用|以|换成|改成)(?:QQ)?(?:语音|音频|你的声音)(?:来|的?(?:方式|形式))?(?:回(?:复|答|我)|答复|说|讲|给我|告诉我|读|念|播报|朗读|[吗吧好行呢么]|$)/iu;
+    const spokenFormat = /(?:用|以|换成|改成)(?:QQ)?(?:语音|音频|你的声音)(?:来|的?(?:方式|形式))?(?:回(?:复|答|我)|答复|说|讲|给我|告诉我|读|念|播报|朗读|[吗吧好行呢么]|$|(?:跟|和|向|给).{1,48}(?:打(?:个|声)?招呼|问好))/iu;
     const voiceMessage = /(?:发|回|给我)(?:给我)?(?:一[条段个]|[条段个])?(?:QQ)?(?:语音|音频)(?:消息)?(?=给我|回(?:复|答)|过来|[吗吧好行呢么]|$)/iu;
     const readAloud = /^(?:请|麻烦|能否|可以|能不能|帮我|给我)*(?:语音(?:来)?(?:回答|回复|答复|回我|讲)|朗读|读一遍|念一遍)|(?:读|念)[^，。！？]{0,20}给我听/u;
-    return spokenFormat.test(clause) || voiceMessage.test(clause) || readAloud.test(clause);
-  });
+    if (spokenFormat.test(clause) || voiceMessage.test(clause) || readAloud.test(clause)) return "voice";
+  }
 }
 
 function balanceAuthorized(qqConfig, msg) {
@@ -238,7 +241,9 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         await replyCommand(voiceCommand ? "在 /voice 后面加上你的问题，我会用语音回复。" : "这条附件暂时读不了，请试试发图片、QQ 语音或文字。");
         return;
       }
-      const voiceReply = voiceCommand || Boolean(transcript) || requestsVoiceReply(text);
+      const format = voiceCommand ? "voice" : requestedReplyFormat(text) ?? requestedReplyFormat(transcript)
+        ?? (transcript ? "voice" : undefined);
+      let voiceReply = format === "voice";
       const history = memory.get(key);
       const recordTurn = new RecordTurn(prompt, lastRecords?.references);
       let reminderTarget;
@@ -249,6 +254,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         prompt,
         images,
         voiceReply,
+        onVoiceReply: format === undefined ? () => { voiceReply = true; } : undefined,
         userId: msg.senderId,
         requestId,
         recordTurn,
@@ -257,7 +263,8 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       });
       // Save before sending: QQ failures must never rerun a completed write.
       store?.saveMessageResult(msg.senderId, requestId, answer);
-      const memoryPrompt = images.length ? `［收到 ${images.length} 张图片］${prompt ? `\n${prompt}` : ""}` : prompt;
+      const historyPrompt = voiceCommand ? `/voice ${prompt}` : prompt;
+      const memoryPrompt = images.length ? `［收到 ${images.length} 张图片］${historyPrompt ? `\n${historyPrompt}` : ""}` : historyPrompt;
       memory.appendTurn(key, memoryPrompt, answer, { ...recordTurn.state, requestId });
       if (voiceReply) await sendVoiceReply(bot, ai, msg, answer);
       else await sendReply(bot, msg, answer);

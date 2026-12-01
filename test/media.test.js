@@ -11,13 +11,13 @@ const pcm = Buffer.alloc(24_000 * 2);
 const wav = pcmToWav(pcm, 24_000);
 const photo = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 
-function setup(t, getMedia) {
+function setup(t, getMedia, respond = () => "收到，**这是回答**。") {
   const requests = [];
   const llm = [];
   const ai = new DeepSeekClient({ apiKey: "deepseek-test", baseURL: "https://api.deepseek.com", model: "deepseek-v4-pro", systemPrompt: "test" });
   ai.client.responses.create = async (request) => {
     llm.push(request);
-    return { output_text: "收到，**这是回答**。" };
+    return { output_text: respond(request) };
   };
   const memory = new ConversationMemory();
   const bot = createQQBot({ ai, memory, state: { messagesProcessed: 0 },
@@ -146,6 +146,42 @@ test("voice capability questions, quotations and opt-outs still get text", async
     assert.equal(h.requests.at(-1).body.msg_type, 2, content);
   }
   assert.ok(h.requests.every(({ pathname }) => pathname === "/v2/users/alice/messages"));
+});
+
+test("a clarification can keep the original voice request without carrying it to a new topic", async (t) => {
+  const initial = "用语音跟我的同事打个招呼";
+  const clarification = "同事就在我旁边，你在这里打招呼就可以啦";
+  const greeting = "你好呀，很高兴认识你！";
+  const h = setup(t, ({ pathname }) => {
+    if (pathname === "/v1/tools/tts") return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
+  }, ({ input, instructions }) => {
+    assert.match(instructions, /答复发送到当前会话/);
+    switch (input.at(-1).content) {
+      case initial:
+        assert.match(instructions, /本次答复会朗读/);
+        return "你好！";
+      case clarification:
+        assert.ok(input.some((item) => item.role === "user" && item.content === initial));
+        assert.match(instructions, /随后只澄清对象、地点、内容或补充细节，沿用语音/);
+        return `[[QGENT_VOICE]]\n${greeting}`;
+      case "用语音说，等等，还是用文字回复吧":
+        assert.doesNotMatch(instructions, /\[\[QGENT_VOICE\]\]/);
+        return "[[QGENT_VOICE]]\n这次给你文字。";
+      default:
+        assert.match(instructions, /已经换了话题.*用文字/);
+        return "这是另一个话题的回答。";
+    }
+  });
+
+  for (const [index, content] of [initial, clarification, "对了，聊聊电影", "用语音说，等等，还是用文字回复吧"].entries()) {
+    await h.c2c({ id: `context-${index}`, content });
+    assert.equal(h.requests.at(-1).body.msg_type, index < 2 ? 7 : 2);
+  }
+  assert.equal(h.llm.length, 4);
+  assert.deepEqual(h.requests.filter(({ pathname }) => pathname === "/v1/tools/tts").map(({ body }) => body.text),
+    ["你好！", greeting]);
+  assert.equal(h.requests.at(-1).body.markdown.content, "这次给你文字。");
+  assert.doesNotMatch(JSON.stringify(h.memory.get("c2c:alice")), /QGENT_VOICE/);
 });
 
 test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {
