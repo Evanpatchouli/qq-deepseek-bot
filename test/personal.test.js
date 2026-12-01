@@ -21,11 +21,13 @@ const tool = (name, args, context) => executeLocalTool({ userId: "alice", ...con
 test("preferences and subscriptions upgrade in place and survive backup, restore and reopening", (t) => {
   const old = database(t);
   old.addNote("alice", { content: "旧数据" });
-  old.db.exec("DROP TABLE weather_subscriptions; DROP TABLE user_preferences; DROP INDEX idx_notes_user_timestamp");
+  old.db.exec("DROP TABLE weather_subscriptions; DROP TABLE user_preferences; DROP TABLE private_persona; DROP INDEX idx_notes_user_timestamp");
   old.close();
   const store = new SqliteStore({ dbPath: old.dbPath });
   t.after(() => store.close());
   assert.equal(store.searchNotes("alice").count, 1);
+  assert.deepEqual(store.getPersona("alice"), {});
+  store.setPersonaSetting("alice", "c2c:alice:message:1", "nickname", "小橘");
   store.setPreference("alice", "城市", "西安");
   store.setPreference("alice", "穿衣", "O'Brien 的外套");
   store.subscribeWeather("alice", { city: "西安", check_time: "08:00" });
@@ -35,9 +37,31 @@ test("preferences and subscriptions upgrade in place and survive backup, restore
   t.after(() => restored.close());
   assert.equal(restored.preferenceValue("alice", "城市"), "西安");
   assert.equal(restored.preferenceValue("alice", "穿衣"), "O'Brien 的外套");
+  assert.deepEqual(restored.getPersona("alice"), { nickname: "小橘" });
+  assert.deepEqual(restored.getPersona("bob"), {});
+  assert.equal(restored.getWriteReceipts("alice", null, "c2c:alice")[0].name, "set_persona");
+  assert.deepEqual(restored.getWriteReceipts("alice", null, "group:g:user:alice"), []);
   assert.equal(restored.getWeatherSubscription("alice").city, "西安");
   assert.deepEqual(restored.listPreferences("bob").preferences, []);
   assert.equal(restored.getWeatherSubscription("bob"), undefined);
+});
+
+test("private personality validates settings and reuses receipts without replaying older values", (t) => {
+  const store = database(t);
+  for (const [field, value] of [["city", "杭州"], ["nickname", "字".repeat(25)], ["style", "字".repeat(201)],
+    ["style", "一行\n两行"], ["nickname", "  "], ["nickname", "\u202E小橘"]]) {
+    assert.throws(() => store.setPersonaSetting("alice", "invalid", field, value));
+  }
+  store.setPersonaSetting("alice", "1", "nickname", " O'Brien ");
+  store.setPersonaSetting("alice", "2", "nickname", "小橘🍊");
+  assert.equal(store.setPersonaSetting("alice", "1", "nickname", "O'Brien").duplicate, true);
+  assert.deepEqual(store.getPersona("alice"), { nickname: "小橘🍊" });
+  assert.deepEqual(store.listPreferences("alice").preferences, []);
+
+  store.db.exec(`CREATE TRIGGER persona_receipt_failure BEFORE INSERT ON tool_receipts
+    BEGIN SELECT RAISE(ABORT, 'test failure'); END;`);
+  assert.throws(() => store.setPersonaSetting("alice", "3", "nickname", null), /test failure/);
+  assert.deepEqual(store.getPersona("alice"), { nickname: "小橘🍊" });
 });
 
 test("each named preference validates, updates and deletes only the authenticated user's value", (t) => {

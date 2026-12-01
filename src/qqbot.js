@@ -9,7 +9,10 @@ import {
 import { createMessageQueue } from "./message-queue.js";
 import { formatDeepSeekBalance } from "./balance.js";
 import { RecordInputError, recordLabel, RecordTurn, savedStatus } from "./records.js";
-import { defaultReplyFormat, handlePersonalCommand, REPLY_FORMAT_LABELS } from "./preferences.js";
+import {
+  defaultReplyFormat, handlePersonalCommand, personaCommand,
+  PERSONA_LABELS, PreferenceInputError, REPLY_FORMAT_LABELS,
+} from "./preferences.js";
 import { encodeQQVoice, MediaInputError, readQQMedia } from "./media.js";
 
 const GROUP_AND_C2C_INTENT = 1 << 25;
@@ -48,8 +51,18 @@ async function sendReply(bot, msg, content) {
   return sendPlainText(bot, target, reply);
 }
 
-async function sendReplyFormatCard(bot, msg, current = "auto") {
+async function sendSettingsCard(bot, msg, content, rows, fallback) {
   const target = { ...msg.replyTarget, msgId: msg.messageId };
+  try {
+    return await bot.sendMarkdown(target, content, { keyboard: { content: { rows } } });
+  } catch (error) {
+    if (!MARKDOWN_FORMAT_ERRORS.has(error?.bizCode) && !KEYBOARD_FORMAT_ERRORS.has(error?.bizCode)) throw error;
+    console.warn("[qq] settings keyboard rejected", { code: error.bizCode });
+    return sendPlainText(bot, target, fallback);
+  }
+}
+
+function sendReplyFormatCard(bot, msg, current = "auto") {
   const label = REPLY_FORMAT_LABELS[current];
   const buttons = Object.entries(REPLY_FORMAT_LABELS).map(([format, name]) => ({
     id: `reply-format-${format}`,
@@ -63,14 +76,44 @@ async function sendReplyFormatCard(bot, msg, current = "auto") {
     },
   }));
   const content = `## 默认回复方式\n\n当前：**${label}**\n\n按钮只填入指令时，点发送即可。`;
-  try {
-    return await bot.sendMarkdown(target, content, { keyboard: { content: { rows: [{ buttons }] } } });
-  } catch (error) {
-    if (!MARKDOWN_FORMAT_ERRORS.has(error?.bizCode) && !KEYBOARD_FORMAT_ERRORS.has(error?.bizCode)) throw error;
-    console.warn("[qq] reply format keyboard rejected", { code: error.bizCode });
-    const commands = buttons.map(({ action, render_data }) => `${render_data.label}：${action.data}`);
-    return sendPlainText(bot, target, `当前默认回复方式：${label}\n请选择一条指令发送：\n${commands.join("\n")}`);
-  }
+  const commands = buttons.map(({ action, render_data }) => `${render_data.label}：${action.data}`);
+  return sendSettingsCard(bot, msg, content, [{ buttons }], `当前默认回复方式：${label}\n请选择一条指令发送：\n${commands.join("\n")}`);
+}
+
+const personaStyles = ["简洁直接", "温和耐心", "轻松俏皮"];
+const personaExamples = [
+  "称呼示例：/persona 称呼 小橘",
+  "风格示例：/persona 风格 温柔简洁，少用表情",
+  "恢复默认：/persona 恢复称呼 或 /persona 恢复风格",
+];
+
+function personaButton(id, label, data, { enter = true, selected = false } = {}) {
+  return {
+    id, render_data: { label, visited_label: label, style: selected ? 1 : 0 },
+    action: { type: 2, data, enter, permission: { type: 2 }, unsupport_tips: "请发送 /persona 查看设置指令。" },
+  };
+}
+
+function sendPersonaCard(bot, msg, { nickname, style }) {
+  const safeText = (value) => value.replace(/</gu, "＜");
+  const markdownText = (value) => safeText(value).replace(/[\\`*_\[\]()#~|]/gu, "\\$&");
+  const summary = (format) => [`称呼：${format(nickname ?? "默认称呼")}`, `风格：${format(style ?? "默认风格")}`];
+  const list = (lines) => lines.map((line) => "- " + line).join("\n");
+  const rows = [
+    { buttons: personaStyles.map((value, index) => personaButton(`persona-style-${index}`, value,
+      `/persona 风格 ${value}`, { selected: style === value })) },
+    { buttons: [
+      personaButton("persona-custom-name", "改称呼", "/persona 称呼 ", { enter: false }),
+      personaButton("persona-custom-style", "自定义风格", "/persona 风格 ", { enter: false }),
+    ] },
+  ];
+  const restore = [];
+  if (nickname) restore.push(personaButton("persona-reset-name", "恢复默认称呼", "/persona 恢复称呼"));
+  if (style) restore.push(personaButton("persona-reset-style", "恢复默认风格", "/persona 恢复风格"));
+  if (restore.length) rows.push({ buttons: restore });
+  const content = `## 私聊个性设置\n\n${list(summary(markdownText))}\n\n点选常用风格，或在自定义指令后补上空格和内容再发送。\n\n${list(personaExamples)}`;
+  const fallback = `私聊个性设置\n${summary(safeText).join("\n")}\n\n${personaExamples.join("\n")}\n常用风格：${personaStyles.join("、")}。`;
+  return sendSettingsCard(bot, msg, content, rows, fallback);
 }
 
 async function sendVoiceReply(bot, ai, msg, answer) {
@@ -170,6 +213,16 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       store?.saveMessageResult(msg.senderId, requestId, content);
       return replyWithoutNewReferences(content);
     };
+    const persona = personaCommand(text);
+    if (persona && msg.kind !== "c2c") {
+      await replyWithoutNewReferences("请在 QQ 私聊中发送 /persona 设置我的称呼和风格。");
+      return;
+    }
+    if (persona?.action === "show") {
+      memory.clearRecordReferences(key, requestId);
+      await sendPersonaCard(bot, msg, store?.getPersona(msg.senderId) ?? {});
+      return;
+    }
     // The settings card always reflects the current preference on redelivery.
     if (text === "/reply-format" || text === "/prefs 回复方式") {
       if (msg.kind !== "c2c") {
@@ -182,7 +235,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
     }
     if (text === "/help") {
       await replyWithoutNewReferences(
-        "我可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。私聊「更多 → 回复方式」可选择默认语音、文本或自动。只想让这次回复用语音，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
+        "我可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /persona 设置我的称呼和说话风格，/weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。私聊「更多 → 回复方式」可选择默认语音、文本或自动。只想让这次回复用语音，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
       );
       return;
     }
@@ -238,6 +291,26 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     const startedAt = Date.now();
     try {
+      if (persona) {
+        if (persona.action === "help") {
+          await replyWithoutNewReferences(`发送 /persona 查看当前设置。\n\n${personaExamples.map((line) => "- " + line).join("\n")}`);
+          return;
+        }
+        const label = PERSONA_LABELS[persona.field];
+        try {
+          store.setPersonaSetting(msg.senderId, requestId, persona.field, persona.value);
+          console.log(`[tool] user=${msg.senderId} name=set_persona success=true`);
+        } catch (error) {
+          console.error(`[tool] user=${msg.senderId} name=set_persona success=false`, { name: error?.name });
+          if (!(error instanceof PreferenceInputError)) throw error;
+          await replyWithoutNewReferences(error.message + "\n发送 /persona 查看设置用法。");
+          return;
+        }
+        await replyCommand(persona.value === null
+          ? `已恢复默认${label}。`
+          : `已更新${label}，下条私聊起生效。发送 /persona 可查看。`);
+        return;
+      }
       const personalReply = handlePersonalCommand({ text, userId: msg.senderId, requestId, store,
         isC2C: msg.kind === "c2c", weatherAvailable: Boolean(ai.weather?.apiKey), defaultLocation: ai.defaultLocation });
       if (personalReply !== null) {
@@ -292,6 +365,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         history,
         prompt,
         images,
+        persona: msg.kind === "c2c" ? store?.getPersona(msg.senderId) ?? {} : undefined,
         voiceReply,
         onReplyFormat: requestedFormat === undefined ? (selected) => { voiceReply = selected === "voice"; } : undefined,
         userId: msg.senderId,

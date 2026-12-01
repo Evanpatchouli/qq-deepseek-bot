@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { ReminderInputError, reminderLocalTime, reminderTimestamp } from "./reminders.js";
 import { RecordInputError } from "./records.js";
 import { dateRange, isCalendarDate, localDate, noteTimeBounds } from "./dates.js";
-import { checkCity, checkPreference, checkPreferenceName, PreferenceInputError } from "./preferences.js";
+import { checkCity, checkPersonaSetting, checkPreference, checkPreferenceName, PERSONA_LABELS, PreferenceInputError } from "./preferences.js";
 import { nextWeatherCheck, weatherCheckWindow } from "./weather-subscriptions.js";
 
 const DATABASE_TIMEOUT_MS = 5000;
@@ -148,6 +148,13 @@ export class SqliteStore {
         PRIMARY KEY (user_id, name)
       );
 
+      CREATE TABLE IF NOT EXISTS private_persona (
+        user_id TEXT NOT NULL,
+        field TEXT NOT NULL CHECK (field IN ('nickname', 'style')),
+        value TEXT NOT NULL,
+        PRIMARY KEY (user_id, field)
+      );
+
       CREATE TABLE IF NOT EXISTS ledger (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id TEXT NOT NULL,
@@ -241,7 +248,8 @@ export class SqliteStore {
       ? this.db.prepare(`SELECT tool_name, result FROM tool_receipts WHERE user_id = ? AND request_id = ? ORDER BY rowid`).all(userId, requestId)
       : this.db.prepare(`SELECT tool_name, result FROM tool_receipts WHERE user_id = ?
           AND (? IS NULL OR tool_name NOT IN ('qgent_create_reminder', 'qgent_cancel_reminder', 'qgent_set_preference',
-              'qgent_delete_preference', 'qgent_subscribe_weather', 'qgent_cancel_weather_subscription') OR instr(request_id, ?) = 1)
+              'qgent_delete_preference', 'qgent_subscribe_weather', 'qgent_cancel_weather_subscription', 'qgent_set_persona')
+              OR instr(request_id, ?) = 1)
           ORDER BY rowid DESC LIMIT 10`).all(userId, prefix, prefix);
     return rows.map((row) => ({
       name: row.tool_name.replace(/^qgent_/, ""),
@@ -293,6 +301,24 @@ export class SqliteStore {
     const result = this.db.prepare("DELETE FROM user_preferences WHERE user_id = ? AND name = ?").run(userId, checkPreferenceName(name));
     if (!result.changes) throw new PreferenceInputError("没有找到你的这项长期偏好。");
     return { success: true, preference: name };
+  }
+
+  getPersona(userId) {
+    const rows = this.db.prepare("SELECT field, value FROM private_persona WHERE user_id = ?").all(userId);
+    return Object.fromEntries(rows.map(({ field, value }) => [field, value]));
+  }
+
+  setPersonaSetting(userId, requestId, field, value) {
+    const clean = checkPersonaSetting(field, value);
+    return this.executeWriteOnce(userId, requestId, "set_persona", { field, value: clean }, () => {
+      if (clean === null) {
+        this.db.prepare("DELETE FROM private_persona WHERE user_id = ? AND field = ?").run(userId, field);
+      } else {
+        this.db.prepare(`INSERT INTO private_persona (user_id, field, value) VALUES (?, ?, ?)
+          ON CONFLICT(user_id, field) DO UPDATE SET value = excluded.value`).run(userId, field, clean);
+      }
+      return { success: true, preference: PERSONA_LABELS[field] };
+    });
   }
 
   today(userId, now) {

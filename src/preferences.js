@@ -3,8 +3,9 @@ import { reminderLocalTime } from "./reminders.js";
 export class PreferenceInputError extends Error {}
 
 const REPLY_FORMAT_PREFERENCE = "回复方式";
+export const PERSONA_LABELS = { nickname: "称呼", style: "风格" };
 export const REPLY_FORMAT_LABELS = { voice: "语音", text: "文本", auto: "自动" };
-const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。私聊可用 /reply-format 打开设置卡片。";
+const preferenceHelp = "发送 /prefs 查看偏好，/prefs 名称 内容 保存或修改，/prefs 删除 名称 移除。例如 /prefs 城市 杭州、/prefs 时区 Asia/Shanghai、/prefs 穿衣 怕冷。私聊可用 /reply-format 设置回复方式、/persona 设置机器人称呼和风格。";
 const weatherHelp = "发送 /weather 查看订阅，/weather on 08:00 杭州 每天在本人私聊检查一次天气，/weather off 取消。省略城市时使用已保存的城市或配置的默认地点。";
 const weatherResults = {
   waiting: "等待下一次检查。", checking: "本次检查尚未取得结果。",
@@ -53,6 +54,37 @@ export function defaultReplyFormat(store, userId) {
   const preference = store?.preferenceValue(userId, REPLY_FORMAT_PREFERENCE);
   if (preference === "语音") return "voice";
   if (preference === "文本" || preference === "文字") return "text";
+}
+
+export function checkPersonaSetting(field, value) {
+  if (!Object.hasOwn(PERSONA_LABELS, field)) throw new PreferenceInputError("请选择设置称呼或风格。");
+  if (value === null) return null;
+  const limit = field === "nickname" ? 24 : 200;
+  const clean = typeof value === "string" ? value.trim() : "";
+  if (!clean || [...clean].length > limit || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+    throw new PreferenceInputError(`${PERSONA_LABELS[field]}限一行，长度为 1 至 ${limit} 个字符。`);
+  }
+  return clean;
+}
+
+export function personaCommand(text) {
+  if (/^(?:\/persona|查看个性设置|个性设置)$/u.test(text)) return { action: "show" };
+  if (/^\/persona(?:[\s+]|$)/u.test(text)) {
+    const restore = /^\/persona[ \t+]+恢复(称呼|风格|人格)$/u.exec(text);
+    if (restore) return { action: "change", field: restore[1] === "称呼" ? "nickname" : "style", value: null };
+    const setting = /^\/persona[ \t+]+(称呼|风格|人格)[ \t+]+([\s\S]+)$/u.exec(text);
+    if (setting) return { action: "change", field: setting[1] === "称呼" ? "nickname" : "style", value: setting[2] };
+    return { action: "help" };
+  }
+
+  const nickname = /^(?:请)?(?:以后(?:就)?叫你|你以后就叫|把你的称呼(?:设为|改成))[：: \t]*([^，,。！？!?；;\r\n]+?)(?:吧)?[。！!]?$/u.exec(text);
+  if (nickname && !/什么|啥|还是|或者|[吗么呢]$/u.test(nickname[1])) {
+    const name = nickname[1].trim();
+    const quoted = /^(?:「(.+)」|『(.+)』|“(.+)”|"(.+)")$/u.exec(name);
+    return { action: "change", field: "nickname", value: quoted?.slice(1).find(Boolean) ?? name };
+  }
+  const style = /^(?:请)?把你的(?:说话)?(?:风格|人格)(?:设为|改成)[：: \t]*(.+?)[。！!]?$/u.exec(text);
+  if (style && !/[？?]|[吗么呢]$/u.test(style[1])) return { action: "change", field: "style", value: style[1] };
 }
 
 function preferenceCommand(text) {

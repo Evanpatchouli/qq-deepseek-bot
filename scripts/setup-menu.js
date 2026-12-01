@@ -83,6 +83,11 @@ const menu = {
         },
       ],
     },
+    {
+      type: "send_message",
+      name: "个性设置",
+      send_message: "/persona",
+    },
   ],
 };
 

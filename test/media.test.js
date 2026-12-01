@@ -284,6 +284,93 @@ test("a rejected settings keyboard falls back to copyable commands", async (t) =
   assert.equal(h.requests.at(-1).body.content, "当前默认回复方式：自动\n请选择一条指令发送：\n语音：/reply-format-voice\n文本：/reply-format-text\n自动：/reply-format-auto");
 });
 
+test("private persona can be set, inspected, and restored without leaking to another user or a group", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qq-persona-"));
+  const store = new SqliteStore({ dbPath: path.join(dir, "test.db") });
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const h = setup(t, ({ pathname, body }) => {
+    if (pathname === "/v1/tools/tts") {
+      assert.equal(body.text, "这是语音回复。");
+      return new Response(pcm, { headers: { "content-type": "audio/pcm" } });
+    }
+  }, { store, respond: ({ instructions }) => instructions.includes("本次答复会朗读") ? "这是语音回复。" : "收到。" });
+  const say = (id, content, user_openid = "alice") => h.c2c({ id, content, author: { user_openid } });
+  const lastMessage = () => h.requests.at(-1).body;
+  const savedPersona = () => {
+    const item = h.llm.at(-1).input.at(-2);
+    assert.equal(item.role, "user");
+    assert.match(item.content, /^【已保存的私聊个性设置】\n/);
+    return JSON.parse(item.content.split("\n")[1]);
+  };
+
+  await say("help", "/help");
+  assert.match(lastMessage().markdown.content, /\/persona/);
+  await say("open", "个性设置");
+  assert.match(lastMessage().markdown.content, /- 称呼：默认称呼\n- 风格：默认风格/);
+  const [presets, custom] = lastMessage().keyboard.content.rows;
+  assert.equal(custom.buttons[0].action.enter, false);
+  assert.equal(custom.buttons[0].action.data, "/persona 称呼 ");
+  assert.equal(presets.buttons[1].action.enter, true);
+  await say("name", "以后就叫你「小橘」吧");
+  await say("preset", presets.buttons[1].action.data.replaceAll(" ", "+"));
+  assert.match(lastMessage().markdown.content, /已更新风格/);
+  await say("open", "/persona");
+  assert.match(lastMessage().markdown.content, /- 称呼：小橘\n- 风格：温和耐心/);
+  assert.equal(lastMessage().keyboard.content.rows[0].buttons[1].render_data.style, 1);
+  const restore = lastMessage().keyboard.content.rows[2].buttons;
+  assert.equal(h.llm.length, 0);
+
+  await say("ask-name", "以后叫你什么？");
+  await say("temporary-style", "这次说话温柔一点");
+  assert.deepEqual(store.getPersona("alice"), { nickname: "小橘", style: "温和耐心" });
+
+  await say("style", "把你的说话风格设为温柔简洁，少用表情");
+  await say("reset", "/reset");
+  await say("chat", "你叫什么？");
+  assert.deepEqual(savedPersona(), { nickname: "小橘", style: "温柔简洁，少用表情" });
+  assert.match(h.llm.at(-1).instructions, /style 只用于措辞和语气/);
+  assert.doesNotMatch(h.llm.at(-1).instructions, /小橘|少用表情/);
+  assert.equal(h.llm.at(-1).input.at(-1).content, "你叫什么？");
+  assert.doesNotMatch(JSON.stringify(h.memory.get("c2c:alice")), /已保存的私聊个性设置/);
+  await say("voice", "/voice 介绍一下自己");
+  assert.deepEqual(savedPersona(), { nickname: "小橘", style: "温柔简洁，少用表情" });
+  assert.equal(lastMessage().msg_type, 7);
+
+  await say("bob-name", "/persona 称呼 阿枫", "bob");
+  await say("bob-chat", "你叫什么？", "bob");
+  assert.deepEqual(savedPersona(), { nickname: "阿枫" });
+  await h.group({ id: "group-edit", content: "<@test> /persona 称呼 群称呼" });
+  assert.match(lastMessage().markdown.content, /QQ 私聊/);
+  assert.equal(lastMessage().keyboard, undefined);
+  await h.group({ id: "group-chat", content: "<@test> 你叫什么？" });
+  assert.doesNotMatch(JSON.stringify(h.llm.at(-1)), /阿枫|小橘|少用表情|私聊个性设置/);
+  await h.group({ id: "group-status", content: "<@test> /status" });
+  assert.doesNotMatch(lastMessage().markdown.content, /设置/);
+
+  await say("name-reset", restore[0].action.data);
+  await say("cleared-name", "说个笑话");
+  assert.deepEqual(savedPersona(), { style: "温柔简洁，少用表情" });
+  await say("style-reset", restore[1].action.data);
+  await say("cleared-both", "你好");
+  assert.equal(h.llm.at(-1).input.at(-1).content, "你好");
+  assert.doesNotMatch(JSON.stringify(h.llm.at(-1).input), /已保存的私聊个性设置/);
+  assert.deepEqual(store.getPersona("alice"), {});
+  assert.deepEqual(store.getPersona("bob"), { nickname: "阿枫" });
+});
+
+test("a rejected persona card leaves current settings and copyable commands in plain text", async (t) => {
+  const h = setup(t, ({ body }) => {
+    if (body?.keyboard) return Response.json({ code: 40034106, message: "unsupported button" }, { status: 400 });
+  });
+  await h.c2c({ content: "/persona" });
+  assert.equal(h.llm.length, 0);
+  assert.deepEqual(h.requests.map(({ body }) => body.msg_type), [2, 0]);
+  const text = h.requests.at(-1).body.content;
+  assert.match(text, /称呼：默认称呼\n风格：默认风格/);
+  assert.match(text, /\/persona 称呼 小橘/);
+  assert.match(text, /\/persona 恢复风格/);
+});
+
 test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {
   const h = setup(t, ({ pathname }) => {
     if (pathname === "/v1/tools/tts") return new Response(null, { status: 503 });

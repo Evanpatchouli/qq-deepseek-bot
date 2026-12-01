@@ -29,6 +29,7 @@ QQ Bot Node.js SDK（`@tencent-connect/qqbot-nodejs`）及其文档仅提供接�
   - 用户在本人私聊开启、查看和取消的条件天气提醒
 - QQ 单聊自定义菜单
 - QQ 私聊 `/balance` 查询 DeepSeek API 余额
+- QQ 私聊 `/persona` 设置自己的机器人称呼和说话风格
 - `/reset` 清空当前用户临时会话上下文
 - `/help` 查看帮助
 - `/status` 查询最近成功的记录操作和编号
@@ -347,6 +348,21 @@ HISTORY_TTL_MINUTES=120
 
 如果后续做多实例、分布式部署，或要求重启后保留聊天上下文，可以改用 Redis。
 
+### 私聊个性设置
+
+在 QQ 私聊底部点击「个性设置」，发送菜单填入的指令，即可打开设置卡。也可以直接发送 `/persona` 或「个性设置」。卡片显示当前称呼和说话风格，可以点选「简洁直接」「温和耐心」「轻松俏皮」，也可以让按钮把自定义指令填入输入框，补上内容后发送。按钮不可用时可直接发送同样的指令。[QQ 官方消息按钮文档](https://github.com/tencent-connect/bot-docs/blob/main/docs/develop/api-v2/server-inter/message/trans/msg-btn.md)
+
+```text
+/persona 称呼 小橘
+/persona 风格 温柔简洁，少用表情
+/persona 恢复称呼
+/persona 恢复风格
+```
+
+也可以直接说「以后就叫你小橘」或「把你的说话风格设为温柔简洁，少用表情」。称呼和风格各限一行，分别最多 24 和 200 个字符。设置按 QQ 用户保存在 SQLite，从下一条私聊消息起生效，执行 `/reset` 或重启后仍保留。群聊使用部署默认的人格，重要事项仍以准确、清楚为先。
+
+部署时执行 `docker compose up -d --build`，再运行 `bash setup-menu.sh` 同步菜单。启动会自动创建 `private_persona` 表，沿用现有数据库与环境变量。
+
 ### 长期偏好
 
 直接发送下面的 QQ 消息即可设置、查看、更正或删除偏好。写入取自本人发送的命令，也支持“记住我的城市是杭州”“把我的城市改为西安”“忘记我的城市”等明确句式。旅行、举例、临时穿衣要求只用于当前对话。
@@ -608,7 +624,7 @@ QQ 单聊和群聊回复默认使用原生 Markdown。程序会在每次 DeepSee
 
 更新后执行 `docker compose up -d --build`，无需新增环境变量或数据库迁移。可在 QQ 私聊及测试群 `@机器人` 发送“请用标题、加粗和列表介绍你能做什么”，在客户端看排版是否正常，再用 `/help` 和 `/reset` 核对命令回复。
 
-机器人默认以 QQ 个人生活助手的身份介绍自己。可通过 `SYSTEM_PROMPT` 自定义称呼和人格。
+机器人默认以 QQ 个人生活助手的身份介绍自己。部署者可通过 `SYSTEM_PROMPT` 设置默认称呼和人格，单聊用户可用 [`/persona`](#私聊个性设置) 自定义自己的私聊体验。
 
 推荐的人格特征如下。
 
@@ -696,9 +712,13 @@ chmod +x setup-menu.sh
 ├─ 清空对话
 ├─ 回复方式
 └─ 帮助
+
+个性设置
 ```
 
 自定义菜单出现在 QQ 单聊窗口。点击「更多 → 回复方式」，发送 QQ 填入的指令，即可看到当前模式和「语音」「文本」「自动」三个按钮。支持自动提交的 QQ 客户端中，点击按钮即可保存，机器人会用文字确认。按钮只填入指令时，再点发送即可。[QQ 自定义菜单接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_menu.put.html) · [QQ 单聊内嵌按钮](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
+
+底部的「个性设置」快捷项会填入 `/persona`。发送后打开本人私聊的称呼和风格设置卡。
 
 群聊中的类似功能应使用 QQ 指令面板，而不是单聊自定义菜单。
 

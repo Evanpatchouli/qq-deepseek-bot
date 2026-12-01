@@ -27,6 +27,7 @@ export function savedStatus(results) {
     if (name === "cancel_reminder") return `取消提醒 #${id}`;
     if (name === "set_preference") return `保存偏好「${preference}」`;
     if (name === "delete_preference") return `删除偏好「${preference}」`;
+    if (name === "set_persona") return `更新机器人${preference}设置`;
     if (name === "subscribe_weather") return "开启或更新天气订阅";
     if (name === "cancel_weather_subscription") return "取消天气订阅";
     return `记录 #${id}`;
