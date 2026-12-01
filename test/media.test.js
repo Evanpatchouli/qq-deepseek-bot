@@ -115,6 +115,39 @@ test("speech transcribes WAV and original SILK and replies as QQ voice media", a
   }
 });
 
+test("explicit voice requests in ordinary text send QQ voice without the slash command", async (t) => {
+  const h = setup(t, ({ pathname }) => {
+    if (pathname === "/v1/tools/tts") return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
+  });
+  const requests = ["请用语音回复我", "用语音告诉我怎么做炒饭", "把上一个回答读给我听", "能给我发一段语音消息吗？"];
+  for (const [index, content] of requests.entries()) {
+    const id = `text-voice-${index}`;
+    await h.c2c({ id, content });
+    assert.equal(h.llm.at(-1).input.at(-1).content, content);
+    assert.match(h.llm.at(-1).instructions, /本次答复会朗读/);
+    assert.equal(h.requests.at(-1).body.msg_type, 7, content);
+    assert.equal(h.requests.at(-1).body.msg_id, id);
+  }
+  await h.group({ content: "请用语音回我" }, false);
+  assert.equal(h.llm.length, requests.length);
+  await h.group({ content: "<@test> 讲个小故事，用语音回答" });
+  assert.equal(h.requests.at(-1).pathname, "/v2/groups/g/messages");
+  assert.equal(h.requests.at(-1).body.msg_type, 7);
+  assert.equal(h.requests.filter(({ pathname }) => pathname === "/v1/tools/tts").length, requests.length + 1);
+});
+
+test("voice capability questions, quotations and opt-outs still get text", async (t) => {
+  const h = setup(t);
+  for (const [index, content] of ["讲个笑话", "你支持用语音回复吗？", "怎么用语音回复？", "翻译‘用语音回复’",
+    "用语音回复我，算了别发语音", "我用语音回答过这个问题"].entries()) {
+    await h.c2c({ id: `text-${index}`, content });
+    assert.match(h.llm.at(-1).instructions, /Qgent 支持在 QQ 收发语音/);
+    assert.doesNotMatch(h.llm.at(-1).instructions, /本次答复会朗读/);
+    assert.equal(h.requests.at(-1).body.msg_type, 2, content);
+  }
+  assert.ok(h.requests.every(({ pathname }) => pathname === "/v2/users/alice/messages"));
+});
+
 test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {
   const h = setup(t, ({ pathname }) => {
     if (pathname === "/v1/tools/tts") return new Response(null, { status: 503 });
@@ -129,6 +162,8 @@ test("speech and TTS failures give a useful text response without fetching untru
   assert.equal(h.llm.at(-1).input.at(-1).content, "语音的参考转写");
   await h.c2c({ id: "explicit", content: "/voice 说个笑话" });
   assert.equal(h.llm.at(-1).input.at(-1).content, "说个笑话");
+  assert.match(h.requests.at(-1).body.markdown.content, /语音暂时发不出去.*文字版/s);
+  await h.c2c({ id: "natural", content: "请用语音回复我" });
   assert.match(h.requests.at(-1).body.markdown.content, /语音暂时发不出去.*文字版/s);
   assert.ok(h.requests.every(({ pathname }) => ["/v1/tools/tts", "/v2/users/alice/messages"].includes(pathname)));
 });

@@ -60,6 +60,26 @@ async function sendVoiceReply(bot, ai, msg, answer) {
   return sendReply(bot, msg, `语音暂时发不出去，先给你文字版。\n\n${answer}`);
 }
 
+function requestsVoiceReply(text) {
+  const clauses = text.normalize("NFKC")
+    .replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'|`[^`]*`/gu, "")
+    .replace(/[^\S\n]+/gu, "")
+    .split(/[，,。.!！?？；;：:\n]/u);
+
+  // A request for text can follow a mention of voice in the same message.
+  if (clauses.some((clause) => /(?:别|不要|不用|不需要|无需|不必|请勿)(?:再|给我|用|以|发|回)*(?:QQ)?(?:语音|音频|朗读)/iu.test(clause))) return false;
+
+  return clauses.some((clause) => {
+    if (/(?:如何|怎样|怎么|为什么|是否|支持|具备|比如|例如)(?:才能|可以|能)?(?:用|以|发|回)?(?:QQ)?(?:语音|音频|朗读)|是什么意思|什么意思/iu.test(clause)) return false;
+    if (/^(?:我|他|她)(?:刚才|已经|之前|想|会|要|可以|能)?(?:用|以|发|回)/u.test(clause)) return false;
+
+    const spokenFormat = /(?:用|以|换成|改成)(?:QQ)?(?:语音|音频|你的声音)(?:来|的?(?:方式|形式))?(?:回(?:复|答|我)|答复|说|讲|给我|告诉我|读|念|播报|朗读|[吗吧好行呢么]|$)/iu;
+    const voiceMessage = /(?:发|回|给我)(?:给我)?(?:一[条段个]|[条段个])?(?:QQ)?(?:语音|音频)(?:消息)?(?=给我|回(?:复|答)|过来|[吗吧好行呢么]|$)/iu;
+    const readAloud = /^(?:请|麻烦|能否|可以|能不能|帮我|给我)*(?:语音(?:来)?(?:回答|回复|答复|回我|讲)|朗读|读一遍|念一遍)|(?:读|念)[^，。！？]{0,20}给我听/u;
+    return spokenFormat.test(clause) || voiceMessage.test(clause) || readAloud.test(clause);
+  });
+}
+
 function balanceAuthorized(qqConfig, msg) {
   if (msg.kind !== "c2c") return false;
   const allowed = qqConfig.balanceAllowedOpenIds || [];
@@ -142,7 +162,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     if (text === "/help") {
       await replyCommand(
-        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。想用文字提问、让 Qgent 用语音回答，发 /voice 加上你的问题。",
+        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。想听语音回答，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
       );
       return;
     }
@@ -218,7 +238,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         await replyCommand(voiceCommand ? "在 /voice 后面加上你的问题，我会用语音回复。" : "这条附件暂时读不了，请试试发图片、QQ 语音或文字。");
         return;
       }
-      const voiceReply = voiceCommand || Boolean(transcript);
+      const voiceReply = voiceCommand || Boolean(transcript) || requestsVoiceReply(text);
       const history = memory.get(key);
       const recordTurn = new RecordTurn(prompt, lastRecords?.references);
       let reminderTarget;

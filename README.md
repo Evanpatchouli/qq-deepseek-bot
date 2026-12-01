@@ -250,7 +250,7 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 
 - **图片和表情包**。直接发图，或配文字问“图里写了什么？”。图片请求使用 `deepseek-flash`，纯文本请求沿用 `DEEPSEEK_MODEL`。支持 JPEG、PNG、GIF 和 WebP，每条消息最多 3 张，单张不超过 4 MiB。QQ 有下发图片附件时会读取画面，仅下发表情名称时按名称回应。QQ 内置表情会转换成可读的表情符号或名称。[DeepSeek 图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
 - **语音提问**。直接发 QQ 语音。Qgent 优先用 QQ 提供的 WAV，必要时尝试原始 SILK，调用 DeepSeek 转写。识别失败时使用 QQ 随消息提供的参考转写，语音无法读取时会提示重发。DeepSeek 转写支持最长 120 秒和 8 MiB 的音频。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)
-- **语音回复**。语音提问默认收到语音回复。文字提问时，发送 `/voice 讲个小故事` 也可让 Qgent 用语音回答。回答通过 DeepSeek 朗读并以 QQ 语音条发送，失败时会给文字版。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
+- **语音回复**。语音提问默认收到语音回复。文字提问时可直接说“请用语音讲个小故事”或“把刚才的回答读给我听”，也可发送 `/voice 讲个小故事`。回答通过 DeepSeek 朗读并以 QQ 语音条发送，失败时会给文字版。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
 
 群聊沿用 `@机器人` 规则。图片和音频会提交给配置的 DeepSeek 服务处理，原始媒体留在当次请求，会话历史仅保留图片占位和语音转写。使用代理时，代理也需支持 Responses 图片输入及 `/v1/tools/asr`、`/v1/tools/tts`。这些功能使用现有的 DeepSeek 配置，无需新增环境变量或数据库迁移。
 
