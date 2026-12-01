@@ -5,12 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { QgentStore, createDatabaseSnapshot, verifyDatabaseSnapshot } from "../src/storage.js";
+import { SqliteStore, createDatabaseSnapshot, verifyDatabaseSnapshot } from "../src/storage.js";
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-snapshot-test-"));
   const sourcePath = path.join(directory, "source.db");
-  const store = new QgentStore({ dbPath: sourcePath });
+  const store = new SqliteStore({ dbPath: sourcePath });
   t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   return { directory, sourcePath, store, output: path.join(directory, "backup.db") };
 }
@@ -24,7 +24,7 @@ function cli(...args) {
 test("online snapshot includes committed WAL data, excludes uncommitted writes, restores all users", (t) => {
   const { store, sourcePath, directory, output } = fixture(t);
   store.db.exec("PRAGMA wal_autocheckpoint=0");
-  const result = store.executeWriteOnce("alice", "message1", "qgent_add_note", { content: "私人笔记" },
+  const result = store.executeWriteOnce("alice", "message1", "add_note", { content: "私人笔记" },
     () => store.addNote("alice", { content: "私人笔记" }));
   store.saveMessageResult("alice", "message1", "已保存");
   store.addNote("bob", { content: "另一个用户" });
@@ -42,7 +42,7 @@ test("online snapshot includes committed WAL data, excludes uncommitted writes, 
   assert.equal(fs.statSync(output).mode & 0o777, 0o600);
   const destinationPath = path.join(directory, "restored", "qgent.db");
   createDatabaseSnapshot({ sourcePath: output, destinationPath });
-  const recovered = new QgentStore({ dbPath: destinationPath });
+  const recovered = new SqliteStore({ dbPath: destinationPath });
   try {
     assert.equal(recovered.searchNotes("alice").count, 1);
     assert.equal(recovered.searchNotes("bob").count, 1);
@@ -57,7 +57,7 @@ test("online snapshot includes committed WAL data, excludes uncommitted writes, 
     assert.equal(recovered.getMessageResult("alice", "message1"), "已保存");
     recovered.addNote("alice", { content: "恢复后仍能写入" });
   } finally { recovered.close(); }
-  const reopened = new QgentStore({ dbPath: destinationPath });
+  const reopened = new SqliteStore({ dbPath: destinationPath });
   try { assert.equal(reopened.searchNotes("alice").count, 2); } finally { reopened.close(); }
   assert.equal(store.searchNotes("alice").count, 1);
   assert.equal(verifyDatabaseSnapshot(output).integrity, "ok");
@@ -102,7 +102,7 @@ test("legacy database without reliability tables remains compatible", (t) => {
   store.db.exec("DROP TABLE tool_receipts; DROP TABLE message_results");
   store.addNote("alice", { content: "legacy" });
   createDatabaseSnapshot({ sourcePath, destinationPath: output });
-  const recovered = new QgentStore({ dbPath: output });
+  const recovered = new SqliteStore({ dbPath: output });
   try {
     assert.equal(recovered.searchNotes("alice").notes[0].content, "legacy");
     assert.deepEqual(recovered.getWriteReceipts("alice"), []);

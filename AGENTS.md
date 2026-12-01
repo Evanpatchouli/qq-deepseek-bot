@@ -2,15 +2,15 @@
 
 本文件用于指导 Codex、Claude Code、Cursor Agent、OpenAI Coding Agent 及其他自动化开发 Agent 在本仓库中工作。
 
-项目名称：**Qgent / QQ DeepSeek Bot**
+项目名称：**QQ DeepSeek Bot**
 
-Qgent 是一个运行在 QQ 中的个人生活 AI 助手。项目目标是：**保持轻量、可靠、易部署，并逐步增强生活助手能力，而不是把它扩张成复杂的企业级平台。**
+这是一个运行在 QQ 中的个人生活 AI 助手。项目目标是：**保持轻量、可靠、易部署，并逐步增强生活助手能力，而不是把它扩张成复杂的企业级平台。**
 
 ---
 
 ## 1. 项目目标
 
-Qgent 主要服务个人日常生活场景，包括但不限于：
+机器人主要服务个人日常生活场景，包括但不限于：
 
 - QQ 私聊 AI 助手
 - QQ 群聊 @机器人问答
@@ -25,7 +25,7 @@ Qgent 主要服务个人日常生活场景，包括但不限于：
 
 核心原则：
 
-> **Qgent 可以皮，但不能不靠谱。**
+> **日常聊天可以俏皮，办事必须靠谱。**
 
 技术目标：
 
@@ -293,7 +293,7 @@ SQLite 数据访问层。
 
 ### `src/tools.js`
 
-Qgent 本地工具定义与执行层。
+本地工具定义与执行层。
 
 当前工具方向：
 
@@ -360,9 +360,9 @@ Docker 中也可：
 
 ---
 
-## 5. Qgent 人格原则
+## 5. 机器人人格原则
 
-Qgent 的人格由 `SYSTEM_PROMPT` 控制。
+机器人的人格由 `SYSTEM_PROMPT` 控制。
 
 核心定位：
 
@@ -422,7 +422,7 @@ MAX_HISTORY_TURNS=8
 HISTORY_TTL_MINUTES=120
 AI_TIMEOUT_MS=45000
 
-# Qgent
+# 机器人设置
 QGENT_DEFAULT_LOCATION=
 QGENT_TIMEZONE=Asia/Shanghai
 QGENT_DB_PATH=/app/data/qgent.db
@@ -533,7 +533,7 @@ user_id
 - 最新技术信息
 - 当前事件
 
-不要让 Qgent 使用模型训练记忆冒充实时数据。
+不要让机器人使用模型训练记忆冒充实时数据。
 
 如果 Web Search 失败：
 
@@ -601,7 +601,7 @@ COPY scripts ./scripts
 
 ## 14. 依赖原则
 
-Qgent 是小型个人项目。
+这是一个小型个人项目。
 
 新增依赖前先问：
 
@@ -714,7 +714,7 @@ async / await
 ```text
 [qq] connected
 [deepseek] web_search=true calls=1
-[tool] user=xxxx name=qgent_add_ledger success=true
+[tool] user=xxxx name=add_ledger success=true
 [storage] initialized
 [health] http://0.0.0.0:3000/healthz
 ```
@@ -945,7 +945,7 @@ feat: add reminder tool
 fix: persist sqlite data in docker
 feat: add qq menu setup script
 fix: handle deepseek timeout
-docs: update qgent setup guide
+docs: update bot setup guide
 ```
 
 不要把大量无关格式化和功能修改混在一个 commit。
@@ -1028,9 +1028,7 @@ AGENTS.md 如果架构规则发生变化也应同步更新。
 
 ## 30. 最终设计哲学
 
-Qgent 不是企业 SaaS。
-
-它是一个：
+这是一个个人 QQ 生活助手，追求：
 
 ```text
 小
@@ -1044,7 +1042,7 @@ Qgent 不是企业 SaaS。
 
 Agent 做任何架构决策时，都应优先问：
 
-> 这个改动真的能让 Qgent 更好用吗？
+> 这个改动真的能让机器人更好用吗？
 
 如果答案只是：
 

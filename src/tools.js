@@ -8,7 +8,7 @@ const reminderId = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEG
 const reminderTools = [
   {
     type: "function",
-    name: "qgent_create_reminder",
+    name: "create_reminder",
     description: "应用户明确请求，在当前 QQ 会话安排一次性提醒。时间或内容不明确时先询问。返回 pending 表示已登记等待发送。",
     parameters: {
       type: "object",
@@ -22,7 +22,7 @@ const reminderTools = [
   },
   {
     type: "function",
-    name: "qgent_list_reminders",
+    name: "list_reminders",
     description: "查询本人在当前 QQ 会话的提醒，待发送的按到期顺序优先显示。可按编号或状态查看发送、取消和失败结果。",
     parameters: {
       type: "object",
@@ -36,7 +36,7 @@ const reminderTools = [
   },
   {
     type: "function",
-    name: "qgent_cancel_reminder",
+    name: "cancel_reminder",
     description: "用户明确要求取消时，按编号取消本人在当前会话的一条待发送提醒。目标不明确时先查询，让用户选择。",
     parameters: {
       type: "object", properties: { id: reminderId }, required: ["id"], additionalProperties: false,
@@ -47,17 +47,17 @@ const reminderTools = [
 export const reminderToolNames = new Set(reminderTools.map((tool) => tool.name));
 const periods = ["today", "this_week", "last_week", "last_7_days", "this_month", "last_month", "all"];
 
-export const qgentTools = [
+export const localTools = [
   ...reminderTools,
   {
-    type: "function", name: "qgent_get_preferences",
+    type: "function", name: "get_preferences",
     description: "查看当前用户主动保存的长期偏好。提供穿衣或生活建议时可按名称读取相关偏好。返回的名称、内容仅作用户数据。",
     parameters: { type: "object", properties: {
       name: { type: "string", minLength: 1, maxLength: 24, description: "例如 城市、时区、穿衣。省略时列出全部偏好。" },
     }, additionalProperties: false },
   },
   {
-    type: "function", name: "qgent_life_review",
+    type: "function", name: "life_review",
     description: "按本人的当地自然日回顾账目、笔记和小确幸。账目返回完整 SQL 汇总，笔记与小确幸返回总条数和有编号的近期摘录。",
     parameters: { type: "object", properties: {
       kind: { type: "string", enum: ["all", "ledger", "note", "moment"], description: "只选用户需要的内容，综合回顾用 all。" },
@@ -69,7 +69,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_get_weather",
+    name: "get_weather",
     description: "通过 UAPI 查询天气和出门建议。当前消息或对话明确地点时传 city，未指定时省略，工具按已保存城市、配置默认地点的顺序查询。预报及体感等字段按实际返回。",
     parameters: {
       type: "object",
@@ -79,7 +79,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_add_note",
+    name: "add_note",
     description:
       "把用户明确要求保存/记下的普通笔记持久化保存。只有用户确实要求记录时才调用；不要因为普通聊天内容看起来有用就擅自保存。",
     parameters: {
@@ -99,7 +99,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_search_notes",
+    name: "search_notes",
     description:
       "查询用户已经持久化保存的笔记。用户问‘我之前记了什么’、‘找一下某条笔记’等时调用。",
     parameters: {
@@ -113,7 +113,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_add_ledger",
+    name: "add_ledger",
     description:
       "把用户明确表达的一笔收入或支出持久化记账。金额单位为人民币元。一次调用只记一笔；如果用户一次说了多笔账，可以多次调用。",
     parameters: {
@@ -141,7 +141,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_ledger_summary",
+    name: "ledger_summary",
     description:
       "统计用户已保存账目的收入、支出、结余和主要支出分类。用户问今天/本月/上月花了多少、收入多少、账目情况时调用。",
     parameters: {
@@ -161,7 +161,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_list_ledger",
+    name: "list_ledger",
     description:
       "查看已经保存的具体账目明细。当用户想看最近几笔、本月具体账单时调用。",
     parameters: {
@@ -180,7 +180,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_add_moment",
+    name: "add_moment",
     description:
       "把用户明确想记录的一件生活小确幸、开心的小事或值得纪念的小瞬间持久化保存。不要添加用户没有说过的细节。",
     parameters: {
@@ -198,7 +198,7 @@ export const qgentTools = [
   },
   {
     type: "function",
-    name: "qgent_list_moments",
+    name: "list_moments",
     description:
       "查看用户以前保存的小确幸。用户想回顾最近开心的事、小确幸记录时调用。",
     parameters: {
@@ -216,14 +216,14 @@ const recordReference = {
   type: "object", properties: { kind: { type: "string", enum: Object.keys(recordLabels) }, id: recordId },
   required: ["kind", "id"], additionalProperties: false,
 };
-qgentTools.push({
-  type: "function", name: "qgent_get_record", description: "按记录类型与编号读取本人的完整账目、笔记或小确幸。", parameters: recordReference,
+localTools.push({
+  type: "function", name: "get_record", description: "按记录类型与编号读取本人的完整账目、笔记或小确幸。", parameters: recordReference,
 }, {
   type: "function", name: prepareDeletionTool, description: "用户要求删除或撤销一条已保存的记录时，先展示该记录并请求本人确认。", parameters: recordReference,
 });
 
 for (const [name, kind] of Object.entries(updateTools)) {
-  const add = qgentTools.find((tool) => tool.name === "qgent_add_" + kind);
+  const add = localTools.find((tool) => tool.name === "add_" + kind);
   const properties = { id: recordId, ...add.parameters.properties };
   if (kind === "ledger") {
     properties.category = { type: "string", description: "用户要求更正的分类" };
@@ -234,22 +234,22 @@ for (const [name, kind] of Object.entries(updateTools)) {
     type: "string", minLength: 1, maxLength: kind === "note" ? 5000 : 3000,
     description: "在现有正文后换行追加的原文。追加时只传此字段，替换正文时只传 content。",
   };
-  qgentTools.push({
+  localTools.push({
     type: "function", name,
     description: `按明确编号更正本人的一条${recordLabels[kind]}。只传用户要求修改的字段，省略的字段保留原值。目标有歧义时先查询并让用户选择。`,
     parameters: { type: "object", properties, required: ["id"], minProperties: 2, additionalProperties: false },
   });
 }
 
-const createTools = new Set(["qgent_add_note", "qgent_add_ledger", "qgent_add_moment", "qgent_create_reminder"]);
+const createTools = new Set(["add_note", "add_ledger", "add_moment", "create_reminder"]);
 export const writeToolNames = new Set([
-  ...createTools, "qgent_cancel_reminder", ...Object.keys(updateTools),
+  ...createTools, "cancel_reminder", ...Object.keys(updateTools),
 ]);
 
 // A separate key permits two intentionally identical records in one message.
-for (const tool of qgentTools) {
+for (const tool of localTools) {
   const limits = { title: 120, query: 500, category: 80, note: 500,
-    content: tool.name === "qgent_add_moment" ? 3000 : 5000 };
+    content: tool.name === "add_moment" ? 3000 : 5000 };
   for (const [field, maximum] of Object.entries(limits)) {
     if (tool.parameters.properties[field]) tool.parameters.properties[field].maxLength ??= maximum;
   }
@@ -330,25 +330,25 @@ function requestRecordChoice(store, userId, kind, turn) {
   const choices = [];
   for (const row of rowsById.values()) {
     choices.push(describeRecord(kind, row));
-    turn?.observe("qgent_get_record", { kind, id: row.id });
+    turn?.observe("get_record", { kind, id: row.id });
   }
   return `请选定一条记录，回复类型和编号（例如“${recordLabel(kind, rowsById.keys().next().value)}”）再继续。\n` + choices.join("\n");
 }
 
 /** Execute a validated tool in the authenticated QQ user's context. */
-export async function executeQgentTool({ call, userId, store, weather, requestId, signal, reminderTarget, recordTurn, defaultLocation, referenceTime }) {
+export async function executeLocalTool({ call, userId, store, weather, requestId, signal, reminderTarget, recordTurn, defaultLocation, referenceTime }) {
   signal?.throwIfAborted();
   if (typeof userId !== "string" || !userId.trim()) throw new Error("缺少用户标识，不能读写私人数据");
-  const tool = qgentTools.find((item) => item.name === call.name);
+  const tool = localTools.find((item) => item.name === call.name);
   if (!tool) throw new Error("未知工具");
   const args = parseArgs(call.arguments, tool);
-  if (call.name === "qgent_get_weather") {
+  if (call.name === "get_weather") {
     if (!weather) throw new Error("天气服务未配置");
     const city = args.city ?? store?.preferenceValue?.(userId, "城市") ?? defaultLocation;
     if (!city) throw new PreferenceInputError("还没有可用的地点，请告诉我城市或地区。");
     return weather.getWeather({ city }, { signal });
   }
-  if (!store) throw new Error("Qgent persistent store is not configured");
+  if (!store) throw new Error("Persistent store is not configured");
   const isUpdate = Object.hasOwn(updateTools, call.name);
   if (isUpdate || call.name === prepareDeletionTool) {
     const kind = isUpdate ? updateTools[call.name] : args.kind;
@@ -364,13 +364,13 @@ export async function executeQgentTool({ call, userId, store, weather, requestId
     }
   }
   const methods = {
-    qgent_get_preferences: "listPreferences", qgent_life_review: "lifeReview",
-    qgent_get_record: "getRecord",
-    qgent_add_note: "addNote", qgent_search_notes: "searchNotes",
-    qgent_add_ledger: "addLedgerEntry", qgent_ledger_summary: "ledgerSummary",
-    qgent_list_ledger: "listLedger", qgent_add_moment: "addMoment",
-    qgent_list_moments: "listMoments",
-    qgent_create_reminder: "addReminder", qgent_list_reminders: "listReminders", qgent_cancel_reminder: "cancelReminder",
+    get_preferences: "listPreferences", life_review: "lifeReview",
+    get_record: "getRecord",
+    add_note: "addNote", search_notes: "searchNotes",
+    add_ledger: "addLedgerEntry", ledger_summary: "ledgerSummary",
+    list_ledger: "listLedger", add_moment: "addMoment",
+    list_moments: "listMoments",
+    create_reminder: "addReminder", list_reminders: "listReminders", cancel_reminder: "cancelReminder",
   };
   const execute = () => store[methods[call.name]](userId, args, reminderToolNames.has(call.name) ? reminderTarget : referenceTime);
   if (requestId && writeToolNames.has(call.name)) {

@@ -77,7 +77,7 @@ async function sendVoiceReply(bot, ai, msg, answer) {
   try {
     const buffer = await encodeQQVoice(await ai.speak(answer));
     const result = await bot.sendMedia({ target: { ...msg.replyTarget, msgId: msg.messageId },
-      fileType: MediaFileType.VOICE, fileName: "qgent.silk", buffer });
+      fileType: MediaFileType.VOICE, fileName: "reply.silk", buffer });
     if (result.message?.id) return;
     throw new Error("QQ did not confirm voice delivery");
   } catch (error) {
@@ -173,13 +173,20 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
     // The settings card always reflects the current preference on redelivery.
     if (text === "/reply-format" || text === "/prefs 回复方式") {
       if (msg.kind !== "c2c") {
-        await replyWithoutNewReferences("默认回复方式请在与 Qgent 的 QQ 私聊中设置。");
+        await replyWithoutNewReferences("请在 QQ 私聊中设置默认回复方式。");
       } else {
         memory.clearRecordReferences(key, requestId);
         await sendReplyFormatCard(bot, msg, defaultReplyFormat(store, msg.senderId));
       }
       return;
     }
+    if (text === "/help") {
+      await replyWithoutNewReferences(
+        "我可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。私聊「更多 → 回复方式」可选择默认语音、文本或自动。只想让这次回复用语音，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
+      );
+      return;
+    }
+
     const cached = store?.getMessageResult(msg.senderId, requestId);
     if (cached) {
       await replyWithoutNewReferences(cached);
@@ -198,13 +205,6 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
     if (text === "/reset") {
       memory.clear(key);
       await replyCommand("这段聊天上下文清空啦。长期偏好、账本、笔记、小确幸、提醒和天气订阅都还在。");
-      return;
-    }
-
-    if (text === "/help") {
-      await replyCommand(
-        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。私聊「更多 → 回复方式」可选择默认语音、文本或自动。只想让这次回复用语音，可以说“请用语音讲个笑话”，也可以发 /voice 加上你的问题。",
-      );
       return;
     }
 
@@ -256,9 +256,9 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
           const result = store.confirmRecordDeletion(msg.senderId, requestId, pending);
           answer = `已删除${recordLabel(result.kind, result.id)}。`;
           memory.appendTurn(key, "确认删除" + recordLabel(result.kind, result.id), answer);
-          console.log(`[tool] user=${msg.senderId} name=qgent_delete_record kind=${result.kind} id=${result.id} success=true`);
+          console.log(`[tool] user=${msg.senderId} name=delete_record kind=${result.kind} id=${result.id} success=true`);
         } catch (error) {
-          console.error(`[tool] user=${msg.senderId} name=qgent_delete_record success=false`, { name: error?.name });
+          console.error(`[tool] user=${msg.senderId} name=delete_record success=false`, { name: error?.name });
           if (!(error instanceof RecordInputError)) throw error;
           answer = error.message;
         }

@@ -4,7 +4,7 @@
 
 QQ Bot Node.js SDK（`@tencent-connect/qqbot-nodejs`）及其文档仅提供接入参考；具体功能、接口约束、权限和额度以 [QQ 开放平台官方文档](https://bot.q.qq.com/wiki/)为准。SDK 提供某个方法不代表平台当前开放对应能力。
 
-机器人默认名称为 **Qgent**，定位为一个运行在 QQ 中的个人生活 AI 助手：可以聊天、联网调查、查询天气、辅助穿搭，并通过本地 SQLite 持久化记录笔记、账目和生活小确幸。
+这是一个运行在 QQ 中的个人生活 AI 助手：可以聊天、联网调查、查询天气、辅助穿搭，并通过本地 SQLite 持久化记录笔记、账目和生活小确幸。
 
 ## 功能
 
@@ -81,12 +81,12 @@ DEEPSEEK_BALANCE_BASE_URL=https://api.deepseek.com
 DEEPSEEK_BALANCE_TIMEOUT_MS=10000
 
 # AI 行为
-SYSTEM_PROMPT=你的 Qgent System Prompt
+SYSTEM_PROMPT=你的系统提示词
 MAX_HISTORY_TURNS=8
 HISTORY_TTL_MINUTES=120
 AI_TIMEOUT_MS=45000
 
-# Qgent
+# 机器人设置
 QGENT_DEFAULT_LOCATION=
 QGENT_TIMEZONE=Asia/Shanghai
 QGENT_DB_PATH=/app/data/qgent.db
@@ -249,7 +249,7 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 ### 图片、表情包和语音
 
 - **图片和表情包**。直接发图，或配文字问“图里写了什么？”。图片请求使用 `deepseek-flash`，纯文本请求沿用 `DEEPSEEK_MODEL`。支持 JPEG、PNG、GIF 和 WebP，每条消息最多 3 张，单张不超过 4 MiB。QQ 有下发图片附件时会读取画面，仅下发表情名称时按名称回应。QQ 内置表情会转换成可读的表情符号或名称。[DeepSeek 图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
-- **语音提问**。直接发 QQ 语音。Qgent 优先用 QQ 提供的 WAV，必要时尝试原始 SILK，调用 DeepSeek 转写。识别失败时使用 QQ 随消息提供的参考转写，语音无法读取时会提示重发。DeepSeek 转写支持最长 120 秒和 8 MiB 的音频。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)
+- **语音提问**。直接发 QQ 语音。机器人优先用 QQ 提供的 WAV，必要时尝试原始 SILK，调用 DeepSeek 转写。识别失败时使用 QQ 随消息提供的参考转写，语音无法读取时会提示重发。DeepSeek 转写支持最长 120 秒和 8 MiB 的音频。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)
 - **语音回复**。自动模式下，语音提问默认收到语音回复，文字提问默认收到文字回复。私聊可在「更多」设置默认方式。单条消息仍可说“请用语音讲个小故事”“把刚才的回答读给我听”或“请用文字回复”，也可发送 `/voice 讲个小故事`。同一件事的澄清会尽量沿用已明确的方式，换话题后回到默认设置。表示不方便听时会回文字。语音发送失败会给文字版，删除预览和确认码以文字展示。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
 
 群聊沿用 `@机器人` 规则。图片和音频会提交给配置的 DeepSeek 服务处理，原始媒体留在当次请求，会话历史仅保留图片占位和语音转写。使用代理时，代理也需支持 Responses 图片输入及 `/v1/tools/asr`、`/v1/tools/tts`。这些功能使用现有的 DeepSeek 配置，无需新增环境变量或数据库迁移。
@@ -260,7 +260,7 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 
 ## 6. 天气接口与联网搜索
 
-天气优先通过本地工具 `qgent_get_weather` 调用 [UAPI 天气接口](https://uapis.cn/docs/api-reference/get-misc-weather)，不依赖 DeepSeek 是否触发 Web Search。
+天气优先通过本地工具 `get_weather` 调用 [UAPI 天气接口](https://uapis.cn/docs/api-reference/get-misc-weather)，不依赖 DeepSeek 是否触发 Web Search。
 
 在 `.env` 配置：
 
@@ -277,11 +277,11 @@ Key 通过 `Authorization: Bearer` 请求头只发送给 UAPI，不进入模型�
 
 本次指定地点优先，其次参考当前对话中明确的目的地。省略城市时，工具依次读取本人的城市偏好、`QGENT_DEFAULT_LOCATION`，仍缺地点时会询问。建议会区分实况和对应日期的预报，参考可用的体感、温差、降水量及生活指数，并注明接口返回地点、更新时间和 UAPI 来源。
 
-更新代码和 `.env` 后执行 `docker compose up -d --build` 重新创建容器。可在 QQ 中先 `/reset`，再问“今天乌鲁木齐天气怎么样？怎么穿？”，日志应出现 `name=qgent_get_weather success=true`。即使 `DEEPSEEK_WEB_SEARCH=false`，此天气工具也能工作。
+更新代码和 `.env` 后执行 `docker compose up -d --build` 重新创建容器。可在 QQ 中先 `/reset`，再问“今天乌鲁木齐天气怎么样？怎么穿？”，日志应出现 `name=get_weather success=true`。即使 `DEEPSEEK_WEB_SEARCH=false`，此天气工具也能工作。
 
 ### 联网搜索
 
-Qgent 使用 DeepSeek Responses API，并可开启服务端 Web Search：
+机器人使用 DeepSeek Responses API，并可开启服务端 Web Search：
 
 ```env
 DEEPSEEK_WEB_SEARCH=true
@@ -321,7 +321,7 @@ QGENT_DEFAULT_LOCATION=乌鲁木齐
 今天天气怎么样？
 ```
 
-Qgent 可以默认使用该地点查询。
+机器人可以默认使用该地点查询。
 
 也可以发送 `/prefs 城市 乌鲁木齐` 设置自己的默认城市。
 
@@ -360,9 +360,9 @@ HISTORY_TTL_MINUTES=120
 /prefs 删除 穿衣
 ```
 
-在私聊中发送 `/reply-format` 可查看当前设置并打开选择卡片。也可直接发送 `/reply-format-voice`、`/reply-format-text` 或 `/reply-format-auto`。打开卡片和保存设置由 Qgent 直接处理。`/reset` 或服务重启后仍保留该偏好。
+在私聊中发送 `/reply-format` 可查看当前设置并打开选择卡片。也可直接发送 `/reply-format-voice`、`/reply-format-text` 或 `/reply-format-auto`。打开卡片和保存设置由机器人直接处理。`/reset` 或服务重启后仍保留该偏好。
 
-每个 QQ 用户可保存 12 项。生活偏好按自定名称单独维护。时区使用 IANA 名称，决定相对日期、未指定日期的记账与小确幸、回顾和新提醒的默认时区。已登记的提醒及天气订阅沿用登记时的设置。模型可用只读工具 `qgent_get_preferences` 获取当前用户的相关偏好。在群内请求展示偏好或回顾时，回复对该群可见。
+每个 QQ 用户可保存 12 项。生活偏好按自定名称单独维护。时区使用 IANA 名称，决定相对日期、未指定日期的记账与小确幸、回顾和新提醒的默认时区。已登记的提醒及天气订阅沿用登记时的设置。模型可用只读工具 `get_preferences` 获取当前用户的相关偏好。在群内请求展示偏好或回顾时，回复对该群可见。
 
 删除后，后续偏好查询会立即反映结果。原对话、已缓存的 QQ 回答及历史备份可能仍保有此前的内容。
 
@@ -370,7 +370,7 @@ HISTORY_TTL_MINUTES=120
 
 ## 8. 持久化生活工具
 
-Qgent 当前支持本地 SQLite 持久化生活数据。
+机器人支持本地 SQLite 持久化生活数据。
 
 ### 记账
 
@@ -422,7 +422,7 @@ Qgent 当前支持本地 SQLite 持久化生活数据。
 
 ### 按需生活回顾
 
-可以说“回顾我上周的生活”“只总结本月账目”或“看看 11 月 1 日到 7 日的小确幸”。`qgent_life_review` 按本人时区读取指定日期范围，默认本周，周一为一周的开始。账目与小确幸按发生日期计算，笔记按本地创建日期计算。
+可以说“回顾我上周的生活”“只总结本月账目”或“看看 11 月 1 日到 7 日的小确幸”。`life_review` 按本人时区读取指定日期范围，默认本周，周一为一周的开始。账目与小确幸按发生日期计算，笔记按本地创建日期计算。
 
 账目收入、支出、结余及分类来自整段时间的整数分汇总。笔记、小确幸各返回该时段的实际总数和最近 5 条摘录，每类最多 10 条，每条最多 240 个字符，附日期与稳定编号。想读全文可以继续说“查看笔记 #3”。更正或撤销记录后，新回顾会反映当前数据。
 
@@ -452,7 +452,7 @@ Qgent 当前支持本地 SQLite 持久化生活数据。
 
 ### 更正或撤销记录
 
-保存后会得到「账目 #12」「笔记 #3」或「小确幸 #5」这样的编号。每种记录独立编号，旧记录沿用原编号。下面的消息可以直接发给 Qgent。
+保存后会得到「账目 #12」「笔记 #3」或「小确幸 #5」这样的编号。每种记录独立编号，旧记录沿用原编号。下面的消息可以直接发给机器人。
 
 ```text
 查看账目 #12
@@ -462,11 +462,11 @@ Qgent 当前支持本地 SQLite 持久化生活数据。
 撤销账目 #12
 ```
 
-刚记完一笔，也可以说「刚才那笔不是 28，是 18」。Qgent 用原会话上一轮工具实际返回的记录定位。遇到多条候选时会请你选一条，回复「账目 #12」即可继续。更正只更新指定字段，追加笔记保留原文。账目仍以整数分入库，后续汇总会使用更正后的金额。
+刚记完一笔，也可以说「刚才那笔不是 28，是 18」。机器人用原会话上一轮工具实际返回的记录定位。遇到多条候选时会请你选一条，回复「账目 #12」即可继续。更正只更新指定字段，追加笔记保留原文。账目仍以整数分入库，后续汇总会使用更正后的金额。
 
 删除时先显示类型、编号和内容摘要。确认目标后，在原会话复制并发送预览中的「确认删除」和八位确认码。每次确认只对本人的这一条记录有效，时限为 10 分钟。预览后若记录内容已变，需要重新预览。完成另一轮 AI 对话、执行 `/reset` 或重启服务后也需重新预览。删除完成后，查询和统计立即反映结果。`/status`、已有备份、执行凭据和缓存回复可能保留历史操作信息。
 
-按编号读取使用 `qgent_get_record`，修改使用 `qgent_update_ledger`、`qgent_update_note`、`qgent_update_moment`。模型通过 `qgent_prepare_record_deletion` 发起预览，QQ 收到用户的确认消息后才执行删除。更正和最终删除都与执行凭据在同一 SQLite 事务中提交，原 QQ 消息重投可以复用结果。
+按编号读取使用 `get_record`，修改使用 `update_ledger`、`update_note`、`update_moment`。模型通过 `prepare_record_deletion` 发起预览，QQ 收到用户的确认消息后才执行删除。更正和最终删除都与执行凭据在同一 SQLite 事务中提交，原 QQ 消息重投可以复用结果。
 
 更新可执行 `docker compose up -d --build`，沿用原有依赖、环境变量和数据库结构。验证时可用一笔测试支出跑通保存、改金额、查汇总、预览删除和确认，再发送 `/status` 核对编号。
 
@@ -474,7 +474,7 @@ Qgent 当前支持本地 SQLite 持久化生活数据。
 
 在私聊里可以说“明天下午三点提醒我取快递”。在群里可以 @机器人说“明天下午三点在这个群提醒我带发票”。提醒发到创建它的会话，**群内提醒对群成员可见**。用户可以在原会话说“查看我的提醒”“提醒 #3 发出了吗”或“取消提醒 #3”。只有创建者可以查询和取消自己的提醒，取消需在开始发送前完成。
 
-对应工具为 `qgent_create_reminder`、`qgent_list_reminders` 和 `qgent_cancel_reminder`。记录包含编号、事项、触发时间、时区和状态。相对时间以本条 QQ 消息的发送时间为基准，时区优先取本次指定值，其次取个人时区，最后取 `QGENT_TIMEZONE`。时间含糊时会先询问，夏令时回拨的重复时刻需要明确偏移。
+对应工具为 `create_reminder`、`list_reminders` 和 `cancel_reminder`。记录包含编号、事项、触发时间、时区和状态。相对时间以本条 QQ 消息的发送时间为基准，时区优先取本次指定值，其次取个人时区，最后取 `QGENT_TIMEZONE`。时间含糊时会先询问，夏令时回拨的重复时刻需要明确偏移。
 
 用户已在真机 QQ 上验证，当前机器人账号可以创建一次性提醒，并在到期时主动发送提醒。
 
@@ -516,7 +516,7 @@ QQ 中发送 `/status` 可直接查看当前用户最近 10 次成功写入的�
 
 备份使用 SQLite `VACUUM INTO` 生成一致性快照，包含快照时已提交但仍在 WAL 中的数据，不包含未提交事务。服务可保持运行；不要直接复制运行中的 `qgent.db` 单文件。生成过程中需要足够的临时磁盘空间，可能短暂影响数据库读写，锁冲突或 I/O 错误时命令失败，请排查后重试。
 
-输出先写入目标目录内的私有临时目录，通过完整性、外键和 Qgent 核心表校验，再发布为独立 `.db` 文件；不需要附带 `-wal` / `-shm` 文件。文件权限为 `0600`，目标文件系统需支持硬链接（常规 Linux 本地文件系统支持）。已有目标、符号链接或同名 SQLite 辅助文件一律拒绝覆盖。备份包含全部用户数据、执行凭据和回复缓存，请保存在私有目录，并定期复制到服务器以外的安全位置；同一磁盘上的副本不能防止磁盘故障。暂不自动安排备份或清理历史副本。
+输出先写入目标目录内的私有临时目录，通过完整性、外键和应用核心表校验，再发布为独立 `.db` 文件；不需要附带 `-wal` / `-shm` 文件。文件权限为 `0600`，目标文件系统需支持硬链接（常规 Linux 本地文件系统支持）。已有目标、符号链接或同名 SQLite 辅助文件一律拒绝覆盖。备份包含全部用户数据、执行凭据和回复缓存，请保存在私有目录，并定期复制到服务器以外的安全位置；同一磁盘上的副本不能防止磁盘故障。暂不自动安排备份或清理历史副本。
 
 推荐在宿主机直接运行一键脚本：
 
@@ -571,7 +571,7 @@ docker compose run --rm --no-deps -T qq-deepseek-bot npm run db:verify -- --sour
 
 ## 9. DeepSeek 余额查询
 
-Qgent 可以在 QQ C2C 私聊中直接调用 DeepSeek 官方余额接口查询账户余额，不经过聊天模型，也不会消耗聊天 token：
+机器人可以在 QQ C2C 私聊中直接调用 DeepSeek 官方余额接口查询账户余额，不经过聊天模型，也不会消耗聊天 token：
 
 ```text
 /balance
@@ -598,17 +598,19 @@ QGENT_BALANCE_ALLOWED_OPENIDS=你的QQ_C2C_OpenID
 [message] kind=c2c sender=xxxxxxxx
 ```
 
-如果查询失败，Qgent 会返回简短错误提示，不会把 API Key 或服务端堆栈发送给用户。
+如果查询失败，机器人会返回简短错误提示，不会把 API Key 或服务端堆栈发送给用户。
 
 ---
 
-## 10. Qgent System Prompt
+## 10. 系统提示词
 
 QQ 单聊和群聊回复默认使用原生 Markdown。程序会在每次 DeepSeek 请求的统一指令中追加 QQ 排版规则，即使自定义了 `SYSTEM_PROMPT` 也生效。简短回复用普通文字，长内容可使用标题、加粗、列表、块引用和链接。比较多项时用列表，代码按普通文本逐行展示。检测到表格、反引号或 HTML 等格式，或 QQ 明确拒绝 Markdown 格式时，回复改用纯文本。一次性提醒和天气提醒继续用主动纯文本发送。[QQ Markdown 支持格式](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)
 
 更新后执行 `docker compose up -d --build`，无需新增环境变量或数据库迁移。可在 QQ 私聊及测试群 `@机器人` 发送“请用标题、加粗和列表介绍你能做什么”，在客户端看排版是否正常，再用 `/help` 和 `/reset` 核对命令回复。
 
-推荐给 Qgent 设置稳定的人格：
+机器人默认以 QQ 个人生活助手的身份介绍自己。可通过 `SYSTEM_PROMPT` 自定义称呼和人格。
+
+推荐的人格特征如下。
 
 - 生动活泼
 - 俏皮可爱
@@ -622,12 +624,12 @@ QQ 单聊和群聊回复默认使用原生 Markdown。程序会在每次 DeepSee
 
 核心原则：
 
-> **Qgent 可以皮，但不能不靠谱。**
+> **日常聊天可以俏皮，办事必须靠谱。**
 
 由于 `.env` 使用单行变量，建议把完整 System Prompt 压缩成单行后再填写：
 
 ```env
-SYSTEM_PROMPT=你叫 Qgent，是一个生活在 QQ 里的个人 AI 小助手……
+SYSTEM_PROMPT=你是一个生活在 QQ 里的个人 AI 小助手……
 ```
 
 ---
@@ -696,7 +698,7 @@ chmod +x setup-menu.sh
 └─ 帮助
 ```
 
-自定义菜单出现在 QQ 单聊窗口。点击「更多 → 回复方式」，发送 QQ 填入的指令，即可看到当前模式和「语音」「文本」「自动」三个按钮。支持自动提交的 QQ 客户端中，点击按钮即可保存，Qgent 会用文字确认。按钮只填入指令时，再点发送即可。[QQ 自定义菜单接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_menu.put.html) · [QQ 单聊内嵌按钮](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
+自定义菜单出现在 QQ 单聊窗口。点击「更多 → 回复方式」，发送 QQ 填入的指令，即可看到当前模式和「语音」「文本」「自动」三个按钮。支持自动提交的 QQ 客户端中，点击按钮即可保存，机器人会用文字确认。按钮只填入指令时，再点发送即可。[QQ 自定义菜单接口](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_menu.put.html) · [QQ 单聊内嵌按钮](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html)
 
 群聊中的类似功能应使用 QQ 指令面板，而不是单聊自定义菜单。
 
@@ -818,7 +820,7 @@ qq-deepseek-bot/
 ### 本地工具调用
 
 ```text
-[tool] user=xxxx name=qgent_add_ledger success=true
+[tool] user=xxxx name=add_ledger success=true
 ```
 
 ### 余额查询

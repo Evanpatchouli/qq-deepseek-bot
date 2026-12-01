@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { QgentStore } from "../src/storage.js";
+import { SqliteStore } from "../src/storage.js";
 import { checkDueWeather, nextWeatherCheck } from "../src/weather-subscriptions.js";
 import { dispatchDueReminder } from "../src/reminders.js";
-import { executeQgentTool } from "../src/tools.js";
+import { executeLocalTool } from "../src/tools.js";
 import { WeatherClient } from "../src/weather.js";
 
 const due = Date.parse("2026-11-18T00:00Z");
@@ -14,7 +14,7 @@ const target = { scope: "c2c", targetId: "alice" };
 const basic = { city: "杭州", temperature: 18, weather: "多云", report_time: "2026-11-18 07:45:00" };
 function database(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-weather-sub-"));
-  const store = new QgentStore({ dbPath: path.join(dir, "test.db") });
+  const store = new SqliteStore({ dbPath: path.join(dir, "test.db") });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return store;
 }
@@ -30,8 +30,8 @@ test("interactive weather uses explicit, personal, then configured location and 
   store.setPreference("bob", "城市", "苏州");
   const weather = weatherClient({ ...basic, feels_like: 0, precipitation: 0,
     forecast: [{ date: "2026-11-19", precip: 2, temp_max: 18, temp_min: 7 }] });
-  const run = (args, userId = "alice", defaultLocation = "上海") => executeQgentTool({ store, weather, userId,
-    defaultLocation, call: { name: "qgent_get_weather", arguments: JSON.stringify(args) } });
+  const run = (args, userId = "alice", defaultLocation = "上海") => executeLocalTool({ store, weather, userId,
+    defaultLocation, call: { name: "get_weather", arguments: JSON.stringify(args) } });
   assert.equal((await run({ city: "北京" })).requested_city, "北京");
   const result = await run({});
   assert.equal(result.requested_city, "杭州");
@@ -56,7 +56,7 @@ test("a qualifying check creates one durable, rate-limited reminder for the subs
   assert.equal(sub.delivery, "pending");
   assert.equal(store.listReminders("alice", {}, target).count, 1);
   store.close();
-  const reopened = new QgentStore({ dbPath: store.dbPath });
+  const reopened = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => reopened.close());
   const sent = [];
   const send = async (to, content) => { sent.push({ to, content }); return { id: "qq-ack" }; };
@@ -122,7 +122,7 @@ test("a crash after reservation or a long outage does not replay a missed weathe
   assert.ok(claim);
   assert.equal(store.claimWeatherCheck(due), undefined);
   store.close();
-  const reopened = new QgentStore({ dbPath: store.dbPath });
+  const reopened = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => reopened.close());
   const unused = { getWeather: () => assert.fail("late or duplicate lookup") };
   await tick(reopened, unused);

@@ -50,7 +50,7 @@ export const config = {
     maxToolRounds: int("QGENT_MAX_TOOL_ROUNDS", 5),
     systemPrompt:
       process.env.SYSTEM_PROMPT?.trim() ||
-      "你叫 Qgent，是一个运行在 QQ 中的个人 AI 小助手。请使用简体中文，回答准确、自然、简洁。",
+      "你是一个运行在 QQ 中的个人 AI 小助手。请使用简体中文，回答准确、自然、简洁。",
   },
   weather: {
     apiKey: process.env.UAPI_API_KEY?.trim() || "",

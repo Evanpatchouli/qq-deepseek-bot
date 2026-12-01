@@ -3,7 +3,7 @@ import { ConversationMemory } from "./memory.js";
 import { DeepSeekClient } from "./deepseek.js";
 import { DeepSeekBalanceClient } from "./balance.js";
 import { WeatherClient } from "./weather.js";
-import { QgentStore } from "./storage.js";
+import { SqliteStore } from "./storage.js";
 import { startHealthServer } from "./health.js";
 import { createQQBot, sendPlainText } from "./qqbot.js";
 import { runReminderScheduler } from "./reminders.js";
@@ -19,7 +19,7 @@ const state = {
 };
 
 const memory = new ConversationMemory(config.memory);
-const store = new QgentStore(config.storage);
+const store = new SqliteStore(config.storage);
 const weather = new WeatherClient(config.weather);
 const ai = new DeepSeekClient({ ...config.deepseek, store, weather });
 const balance = new DeepSeekBalanceClient({

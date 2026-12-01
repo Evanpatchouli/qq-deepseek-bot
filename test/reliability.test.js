@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { QQBot } from "@tencent-connect/qqbot-nodejs";
-import { QgentStore } from "../src/storage.js";
-import { executeQgentTool } from "../src/tools.js";
+import { SqliteStore } from "../src/storage.js";
+import { executeLocalTool } from "../src/tools.js";
 import { DeepSeekClient } from "../src/deepseek.js";
 import { createQQBot } from "../src/qqbot.js";
 import { ConversationMemory } from "../src/memory.js";
@@ -14,11 +15,11 @@ import { createMessageQueue } from "../src/message-queue.js";
 function database(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-reliability-"));
   const dbPath = path.join(dir, "test.db");
-  const store = new QgentStore({ dbPath });
+  const store = new SqliteStore({ dbPath });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return store;
 }
-const call = (args = { content: "私人笔记" }) => ({ name: "qgent_add_note", call_id: "1", arguments: JSON.stringify(args) });
+const call = (args = { content: "私人笔记" }) => ({ name: "add_note", call_id: "1", arguments: JSON.stringify(args) });
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 function aiClient(options = {}) {
   return new DeepSeekClient({ apiKey: "fake", model: "fake", systemPrompt: "test", timeoutMs: 1000, ...options });
@@ -40,31 +41,42 @@ function harness(t, chat, aiOptions = {}) {
 
 test("write receipts survive restart, isolate users and distinguish intentional records", async (t) => {
   const store = database(t);
-  const execute = (userId, requestId, args) => executeQgentTool({ call: call(args), userId, requestId, store });
+  const execute = (userId, requestId, args) => executeLocalTool({ call: call(args), userId, requestId, store });
   const first = await execute("a", "m1");
   const duplicate = await execute("a", "m1");
   assert.equal(duplicate.id, first.id);
   assert.equal(duplicate.duplicate, true);
   store.close();
-  const reopened = new QgentStore({ dbPath: store.dbPath });
+  const reopened = new SqliteStore({ dbPath: store.dbPath });
   assert.equal(reopened.getWriteReceipts("a", "m1")[0].id, first.id);
   assert.equal(reopened.getWriteReceipts("b", "m1").length, 0);
-  const replay = await executeQgentTool({ call: call(), userId: "a", requestId: "m1", store: reopened });
+  const replay = await executeLocalTool({ call: call(), userId: "a", requestId: "m1", store: reopened });
   assert.equal(replay.id, first.id);
   reopened.close();
   // Reopen original object for remaining assertions and cleanup.
-  const other = new QgentStore({ dbPath: store.dbPath });
+  const other = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => other.close());
   for (const [userId, requestId, args] of [["b", "m1"], ["a", "m2"], ["a", "m1", { content: "私人笔记", record_key: "second" }]]) {
-    await executeQgentTool({ call: call(args), userId, requestId, store: other });
+    await executeLocalTool({ call: call(args), userId, requestId, store: other });
   }
   assert.equal(other.searchNotes("a").count, 3);
   assert.equal(other.searchNotes("b").count, 1);
+
+  const args = { content: "旧版已保存的笔记" };
+  const oldName = "qgent_add_note";
+  const operationKey = createHash("sha256").update(`${oldName}:${JSON.stringify(args)}`).digest("hex");
+  const original = other.addNote("a", args);
+  other.db.prepare(`INSERT INTO tool_receipts (user_id, request_id, operation_key, tool_name, result, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)`).run("a", "old-message", operationKey, oldName, JSON.stringify(original), other.nowIso());
+  assert.equal(other.getWriteReceipts("a", "old-message")[0].name, "add_note");
+  const oldReplay = await executeLocalTool({ call: call(args), userId: "a", requestId: "old-message", store: other });
+  assert.deepEqual(oldReplay, { ...original, duplicate: true });
+  assert.equal(other.searchNotes("a").count, 4);
 });
 
 test("failed transactional writes roll back both record and receipt", (t) => {
   const store = database(t);
-  assert.throws(() => store.executeWriteOnce("a", "m1", "qgent_add_note", {}, () => {
+  assert.throws(() => store.executeWriteOnce("a", "m1", "add_note", {}, () => {
     store.addNote("a", { content: "must roll back" });
     throw new Error("disk failure");
   }));
@@ -75,9 +87,9 @@ test("failed transactional writes roll back both record and receipt", (t) => {
 test("tool arguments fail before persistence", async (t) => {
   const store = database(t);
   const invalid = ["null", "[]", "{", '{"content":3}', '{"content":""}', '{"content":"x","user_id":"b"}'];
-  for (const raw of invalid) await assert.rejects(executeQgentTool({ call: { ...call(), arguments: raw }, userId: "a", store }));
+  for (const raw of invalid) await assert.rejects(executeLocalTool({ call: { ...call(), arguments: raw }, userId: "a", store }));
   for (const args of [{ type: "expense", amount: "10" }, { type: "expense", amount: 1, occurred_on: "2026-02-30" }]) {
-    await assert.rejects(executeQgentTool({ call: { name: "qgent_add_ledger", arguments: JSON.stringify(args) }, userId: "a", store }));
+    await assert.rejects(executeLocalTool({ call: { name: "add_ledger", arguments: JSON.stringify(args) }, userId: "a", store }));
   }
   assert.equal(store.searchNotes("a").count, 0);
 });
@@ -101,7 +113,7 @@ test("AI total deadline includes external weather tool waiting", async () => {
     toolSignal = signal; return new Promise(() => {});
   } } });
   let requests = 0;
-  client.client.responses.create = async () => { requests++; return { output: [{ type: "function_call", name: "qgent_get_weather", call_id: "w", arguments: '{"city":"北京"}' }] }; };
+  client.client.responses.create = async () => { requests++; return { output: [{ type: "function_call", name: "get_weather", call_id: "w", arguments: '{"city":"北京"}' }] }; };
   await assert.rejects(client.chat({ history: [], prompt: "天气", userId: "a" }), /超时/);
   assert.equal(toolSignal.aborted, true);
   assert.equal(requests, 1);
@@ -161,7 +173,7 @@ test("QQ send failure and redelivery reuse saved answer; status reports only cur
   let calls = 0;
   const h = harness(t, async ({ userId, requestId }) => {
     calls++;
-    await executeQgentTool({ call: call(), userId, requestId, store: h.store });
+    await executeLocalTool({ call: call(), userId, requestId, store: h.store });
     return "保存成功";
   });
   const originalSend = h.bot.sendText;
@@ -183,8 +195,10 @@ test("command send failures, empty, oversized and self messages are contained", 
   await h.send(h.message("2", "self", "a", { senderIsBot: true }));
   await h.send(h.message("3", "x".repeat(8001)));
   assert.match(h.replies.at(-1).content, /8000/);
+  h.store.saveMessageResult("a", "c2c:a:message:4", "我是 Qgent ✨");
   await h.send(h.message("4", "/help"));
   assert.match(h.replies.at(-1).content, /\/status/);
+  assert.doesNotMatch(h.replies.at(-1).content, /qgent/i);
   h.bot.sendText = async () => { throw new Error("HTTP 401 secret"); };
   await h.send(h.message("5", "/reset"));
 });
@@ -354,10 +368,10 @@ test("QQ reminders use the inbound conversation through the AI loop, survive res
   const h = harness(t, (input) => client.chat(input));
   client.store = h.store;
   const actions = {
-    "记提醒": ["qgent_create_reminder", { content: "取快递", trigger_at: "2099-01-02T15:00" }],
-    "看提醒": ["qgent_list_reminders", {}],
-    "取消提醒": ["qgent_cancel_reminder", { id: 1 }],
-    "时间有误": ["qgent_create_reminder", { content: "取快递", trigger_at: "2000-01-01T15:00" }],
+    "记提醒": ["create_reminder", { content: "取快递", trigger_at: "2099-01-02T15:00" }],
+    "看提醒": ["list_reminders", {}],
+    "取消提醒": ["cancel_reminder", { id: 1 }],
+    "时间有误": ["create_reminder", { content: "取快递", trigger_at: "2000-01-01T15:00" }],
   };
   const results = [];
   client.client.responses.create = async ({ input, instructions, tools }) => {
@@ -366,7 +380,7 @@ test("QQ reminders use the inbound conversation through the AI loop, survive res
       results.push(JSON.parse(last.output));
       return { output_text: "工具返回结果已收到" };
     }
-    assert.ok(tools.some((tool) => tool.name === "qgent_create_reminder"));
+    assert.ok(tools.some((tool) => tool.name === "create_reminder"));
     assert.ok(tools.some((tool) => tool.type === "web_search"));
     if (last.content === "记提醒") assert.match(instructions, /15:12:34/);
     const [name, args] = actions[last.content];
@@ -405,7 +419,7 @@ test("a reminder tool loop hits the total round limit without creating duplicate
   const client = aiClient({ store, maxToolRounds: 2 });
   let requests = 0;
   client.client.responses.create = async () => ({ output: [{ type: "function_call", call_id: String(++requests),
-    name: "qgent_create_reminder", arguments: '{"content":"取快递","trigger_at":"2099-01-02T15:00"}' }] });
+    name: "create_reminder", arguments: '{"content":"取快递","trigger_at":"2099-01-02T15:00"}' }] });
   const target = { scope: "c2c", targetId: "a" };
   await assert.rejects(client.chat({ history: [], prompt: "提醒我", userId: "a", requestId: "m", reminderTarget: target }), /round limit/);
   assert.equal(requests, 2);
@@ -426,13 +440,13 @@ test("tool execution failures reach AI without private error details", async () 
 });
 
 for (const [name, args, read] of [
-  ["qgent_add_ledger", { type: "expense", amount: 12.34 }, (store, user) => store.listLedger(user).count],
-  ["qgent_add_moment", { content: "开心的一天" }, (store, user) => store.listMoments(user).count],
+  ["add_ledger", { type: "expense", amount: 12.34 }, (store, user) => store.listLedger(user).count],
+  ["add_moment", { content: "开心的一天" }, (store, user) => store.listMoments(user).count],
 ]) {
   test(`${name} retries once per message and remains user isolated`, async (t) => {
     const store = database(t);
     for (const userId of ["a", "a", "b"]) {
-      await executeQgentTool({ call: { name, arguments: JSON.stringify(args) }, userId, requestId: "m", store });
+      await executeLocalTool({ call: { name, arguments: JSON.stringify(args) }, userId, requestId: "m", store });
     }
     assert.equal(read(store, "a"), 1);
     assert.equal(read(store, "b"), 1);
@@ -448,7 +462,7 @@ test("total AI budget does not reset between response requests", async () => {
     requests++;
     if (requests === 1) {
       await new Promise((r) => setTimeout(r, 60));
-      return { output: [{ type: "function_call", name: "qgent_get_weather", call_id: "w", arguments: '{"city":"北京"}' }] };
+      return { output: [{ type: "function_call", name: "get_weather", call_id: "w", arguments: '{"city":"北京"}' }] };
     }
     secondSignal = signal;
     return new Promise(() => {});
@@ -481,13 +495,13 @@ function recordBot(t, actions) {
 
 test("QQ uses verified record IDs across turns, asks before ambiguous edits and reports failed writes truthfully", async (t) => {
   const h = recordBot(t, {
-    "午饭 28 元记一下": ["qgent_add_ledger", { type: "expense", amount: 28 }],
-    "刚才那笔不是 28，是 18": ["qgent_update_ledger", { id: 1, expected_amount: 28, amount: 18 }],
-    "查看笔记": ["qgent_search_notes", {}],
-    "那条笔记加一句带上发票": ["qgent_update_note", { id: 1, append_content: "带上发票" }],
-    "笔记 #2": ["qgent_update_note", { id: 2, append_content: "带上发票" }],
-    "改笔记 #99": ["qgent_update_note", { id: 99, content: "错" }],
-    "查看笔记 #2": ["qgent_get_record", { kind: "note", id: 2 }],
+    "午饭 28 元记一下": ["add_ledger", { type: "expense", amount: 28 }],
+    "刚才那笔不是 28，是 18": ["update_ledger", { id: 1, expected_amount: 28, amount: 18 }],
+    "查看笔记": ["search_notes", {}],
+    "那条笔记加一句带上发票": ["update_note", { id: 1, append_content: "带上发票" }],
+    "笔记 #2": ["update_note", { id: 2, append_content: "带上发票" }],
+    "改笔记 #99": ["update_note", { id: 99, content: "错" }],
+    "查看笔记 #2": ["get_record", { kind: "note", id: 2 }],
   });
   h.store.addNote("a", { content: "报销交通费" });
   h.store.addNote("a", { content: "报销住宿费" });
@@ -516,8 +530,8 @@ test("QQ uses verified record IDs across turns, asks before ambiguous edits and 
 
 test("QQ deletion requires a fresh user message matching the owner's preview in the same conversation", async (t) => {
   const h = recordBot(t, {
-    "撤销小确幸 #1": ["qgent_prepare_record_deletion", { kind: "moment", id: 1 }],
-    "把小确幸 #1 改成晴天": ["qgent_update_moment", { id: 1, content: "晴天" }],
+    "撤销小确幸 #1": ["prepare_record_deletion", { kind: "moment", id: 1 }],
+    "把小确幸 #1 改成晴天": ["update_moment", { id: 1, content: "晴天" }],
   });
   h.store.addMoment("a", { content: "晚霞" });
   const group = { kind: "group", groupOpenid: "g", replyTarget: { scope: "group", targetId: "g" } };
@@ -556,7 +570,7 @@ test("exhausting an edit tool loop leaves one durable append and an accurate QQ 
   h.store.addNote("a", { content: "报销" });
   let rounds = 0;
   client.client.responses.create = async () => ({ output: [{ type: "function_call", call_id: String(++rounds),
-    name: "qgent_update_note", arguments: '{"id":1,"append_content":"发票"}' }] });
+    name: "update_note", arguments: '{"id":1,"append_content":"发票"}' }] });
   const message = h.message("edit", "笔记 #1 加一句发票");
   await h.send(message);
   assert.equal(rounds, 3);
@@ -569,10 +583,10 @@ test("exhausting an edit tool loop leaves one durable append and an accurate QQ 
 
 test("a status reply or an older QQ replay cannot silently retarget the next relative edit", async (t) => {
   const h = recordBot(t, {
-    "记笔记 1": ["qgent_add_note", { content: "第一条" }],
-    "记笔记 2": ["qgent_add_note", { content: "第二条" }],
-    "查看笔记 #2": ["qgent_get_record", { kind: "note", id: 2 }],
-    "那条笔记加一句": ["qgent_update_note", { id: 2, append_content: "追加" }],
+    "记笔记 1": ["add_note", { content: "第一条" }],
+    "记笔记 2": ["add_note", { content: "第二条" }],
+    "查看笔记 #2": ["get_record", { kind: "note", id: 2 }],
+    "那条笔记加一句": ["update_note", { id: 2, append_content: "追加" }],
   });
   await h.say("1", "记笔记 1");
   await h.say("2", "记笔记 2");
@@ -591,9 +605,9 @@ test("a delete preview reports earlier committed writes and stops the rest of a 
   store.addNote("a", { content: "旧的清单" });
   const client = aiClient({ store });
   const actions = [
-    ["qgent_create_reminder", { content: "买牛奶", trigger_at: "2099-01-02T15:00" }],
-    ["qgent_prepare_record_deletion", { kind: "note", id: 1 }],
-    ["qgent_add_note", { content: "后续请求" }],
+    ["create_reminder", { content: "买牛奶", trigger_at: "2099-01-02T15:00" }],
+    ["prepare_record_deletion", { kind: "note", id: 1 }],
+    ["add_note", { content: "后续请求" }],
   ];
   client.client.responses.create = async () => ({ output: actions.map(([name, args], i) =>
     ({ type: "function_call", call_id: String(i), name, arguments: JSON.stringify(args) })) });

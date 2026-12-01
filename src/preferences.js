@@ -84,8 +84,8 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
   const command = preferenceCommand(text);
   const weatherCommand = /^\/weather(?:\s|$)/u.test(text);
   if (!command && !weatherCommand) return null;
-  if (command?.name === REPLY_FORMAT_PREFERENCE && !isC2C) return "默认回复方式请在与 Qgent 的 QQ 私聊中设置。";
-  let operation = weatherCommand ? "qgent_weather_subscription" : "qgent_get_preferences";
+  if (command?.name === REPLY_FORMAT_PREFERENCE && !isC2C) return "请在 QQ 私聊中设置默认回复方式。";
+  let operation = weatherCommand ? "weather_subscription" : "get_preferences";
   function write(name, args, execute) {
     operation = name;
     return store.executeWriteOnce(userId, requestId, name, args, execute);
@@ -99,7 +99,7 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
       answer += "\n" + preferenceHelp;
     } else if (command?.action === "set") {
       const { name, value } = command;
-      write("qgent_set_preference", { name, value }, () => store.setPreference(userId, name, value));
+      write("set_preference", { name, value }, () => store.setPreference(userId, name, value));
       if (name === REPLY_FORMAT_PREFERENCE) {
         const mode = store.preferenceValue(userId, name);
         answer = mode === "自动" ? "已恢复自动选择回复方式。" : `默认使用${mode}回复。对某一条消息仍可临时指定。`;
@@ -108,7 +108,7 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
       }
     } else if (command?.action === "delete") {
       const { name } = command;
-      write("qgent_delete_preference", { name }, () => store.deletePreference(userId, name));
+      write("delete_preference", { name }, () => store.deletePreference(userId, name));
       answer = "已删除长期偏好「" + name + "」。";
     } else if (command) {
       return preferenceHelp;
@@ -123,14 +123,14 @@ export function handlePersonalCommand({ text, userId, requestId, store, isC2C, w
       }
       answer += "\n" + weatherHelp;
     } else if (text === "/weather off") {
-      write("qgent_cancel_weather_subscription", {}, () => store.cancelWeatherSubscription(userId));
+      write("cancel_weather_subscription", {}, () => store.cancelWeatherSubscription(userId));
       answer = "已取消天气订阅。";
     } else {
       const match = /^\/weather\s+on\s+(\d{2}:\d{2})(?:\s+(.+))?$/u.exec(text);
       if (!match) return weatherHelp;
       if (!weatherAvailable) throw new PreferenceInputError("天气服务尚未配置，无法开启订阅。");
       const city = checkCity(match[2] ?? store.preferenceValue(userId, "城市") ?? defaultLocation);
-      const result = write("qgent_subscribe_weather", { check_time: match[1], city },
+      const result = write("subscribe_weather", { check_time: match[1], city },
         () => store.subscribeWeather(userId, { check_time: match[1], city }));
       answer = `已订阅 ${city} 的天气提醒，每天 ${match[1]}（${result.timezone}）检查一次。遇到降水、低温、高温或明显温差时发到本私聊。发送 /weather off 可取消。`;
     }

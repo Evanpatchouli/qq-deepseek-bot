@@ -3,19 +3,19 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { QgentStore, createDatabaseSnapshot } from "../src/storage.js";
+import { SqliteStore, createDatabaseSnapshot } from "../src/storage.js";
 import { dateRange, noteTimeBounds } from "../src/dates.js";
 import { DeepSeekClient } from "../src/deepseek.js";
-import { executeQgentTool, qgentTools } from "../src/tools.js";
+import { executeLocalTool, localTools } from "../src/tools.js";
 
 function database(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-personal-"));
-  const store = new QgentStore({ dbPath: path.join(dir, "test.db"), timeZone: "UTC" });
+  const store = new SqliteStore({ dbPath: path.join(dir, "test.db"), timeZone: "UTC" });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return store;
 }
 
-const tool = (name, args, context) => executeQgentTool({ userId: "alice", ...context,
+const tool = (name, args, context) => executeLocalTool({ userId: "alice", ...context,
   call: { name, arguments: JSON.stringify(args) } });
 
 test("preferences and subscriptions upgrade in place and survive backup, restore and reopening", (t) => {
@@ -23,7 +23,7 @@ test("preferences and subscriptions upgrade in place and survive backup, restore
   old.addNote("alice", { content: "旧数据" });
   old.db.exec("DROP TABLE weather_subscriptions; DROP TABLE user_preferences; DROP INDEX idx_notes_user_timestamp");
   old.close();
-  const store = new QgentStore({ dbPath: old.dbPath });
+  const store = new SqliteStore({ dbPath: old.dbPath });
   t.after(() => store.close());
   assert.equal(store.searchNotes("alice").count, 1);
   store.setPreference("alice", "城市", "西安");
@@ -31,7 +31,7 @@ test("preferences and subscriptions upgrade in place and survive backup, restore
   store.subscribeWeather("alice", { city: "西安", check_time: "08:00" });
   const copy = old.dbPath + ".backup";
   createDatabaseSnapshot({ sourcePath: old.dbPath, destinationPath: copy });
-  const restored = new QgentStore({ dbPath: copy });
+  const restored = new SqliteStore({ dbPath: copy });
   t.after(() => restored.close());
   assert.equal(restored.preferenceValue("alice", "城市"), "西安");
   assert.equal(restored.preferenceValue("alice", "穿衣"), "O'Brien 的外套");
@@ -82,13 +82,13 @@ test("reviews count every in-range owned row, return bounded excerpts and databa
     store.addNote("bob", { content: "其他人的笔记" });
   }
   for (const [type, amount] of [["expense", 0.1], ["expense", 0.2], ["income", 1]]) {
-    await tool("qgent_add_ledger", { type, amount }, { store, referenceTime });
+    await tool("add_ledger", { type, amount }, { store, referenceTime });
   }
   store.addLedgerEntry("alice", { type: "expense", amount: 600, occurred_on: "2026-11-02" });
   store.addLedgerEntry("bob", { type: "expense", amount: 600, occurred_on: "2026-11-01" });
-  await tool("qgent_add_moment", { content: "晚霞" }, { store, referenceTime });
+  await tool("add_moment", { content: "晚霞" }, { store, referenceTime });
   store.addMoment("bob", { content: "其他人的小确幸", occurred_on: "2026-11-01" });
-  const run = (args) => tool("qgent_life_review", args, { store, referenceTime });
+  const run = (args) => tool("life_review", args, { store, referenceTime });
   const review = await run({ period: "today", limit: 1 });
   assert.equal(review.start_date, "2026-11-01");
   assert.equal(review.timezone, "America/New_York");
@@ -107,16 +107,16 @@ test("reviews count every in-range owned row, return bounded excerpts and databa
   assert.deepEqual(only.notes, { total: 0, records: [] });
   assert.equal(only.ledger, undefined);
   assert.equal(only.moments, undefined);
-  const other = await tool("qgent_life_review", { period: "all" }, { store, userId: "stranger" });
+  const other = await tool("life_review", { period: "all" }, { store, userId: "stranger" });
   assert.equal(other.ledger.count + other.notes.total + other.moments.total, 0);
   for (const args of [{ kind: "user" }, { user_id: "bob" }, { limit: 11 }, { period: "hmm" },
     { start_date: "2026-02-30" }, { start_date: "2026-02-01", end_date: "2026-01-01" }]) await assert.rejects(run(args));
-  for (const name of ["qgent_get_preferences", "qgent_life_review"]) {
-    const { parameters } = qgentTools.find((item) => item.name === name);
+  for (const name of ["get_preferences", "life_review"]) {
+    const { parameters } = localTools.find((item) => item.name === name);
     assert.equal(parameters.additionalProperties, false);
     assert.ok(!Object.hasOwn(parameters.properties, "user_id"));
   }
-  await assert.rejects(tool("qgent_get_preferences", { user_id: "bob" }, { store }));
+  await assert.rejects(tool("get_preferences", { user_id: "bob" }, { store }));
 });
 
 test("DeepSeek receives current review evidence and scoped preferences as tool data in the user's timezone", async (t) => {
@@ -129,7 +129,7 @@ test("DeepSeek receives current review evidence and scoped preferences as tool d
   ai.client.responses.create = async ({ instructions, input, tools }) => {
     assert.match(instructions, /America\/New_York/);
     assert.doesNotMatch(instructions, /怕冷|其他人的偏好/);
-    assert.ok(!tools.some(({ name }) => name === "qgent_set_preference" || name === "qgent_subscribe_weather"));
+    assert.ok(!tools.some(({ name }) => name === "set_preference" || name === "subscribe_weather"));
     if (input.at(-1).type === "function_call_output") {
       const [prefs, review] = input.slice(-2).map((out) => JSON.parse(out.output));
       assert.deepEqual(prefs.preferences, [{ name: "穿衣", value: "怕冷" }]);
@@ -137,8 +137,8 @@ test("DeepSeek receives current review evidence and scoped preferences as tool d
       assert.equal(review.moments.records[0].id, 1);
       return { output_text: "小确幸 #1 看晚霞" };
     }
-    return { output: [{ type: "function_call", call_id: "p", name: "qgent_get_preferences", arguments: '{"name":"穿衣"}' },
-      { type: "function_call", call_id: "r", name: "qgent_life_review", arguments: '{"period":"today","kind":"moment"}' }] };
+    return { output: [{ type: "function_call", call_id: "p", name: "get_preferences", arguments: '{"name":"穿衣"}' },
+      { type: "function_call", call_id: "r", name: "life_review", arguments: '{"period":"today","kind":"moment"}' }] };
   };
   assert.equal(await ai.chat({ history: [], userId: "alice", prompt: "回顾今天",
     messageTimestamp: "2026-11-02T04:30Z" }), "小确幸 #1 看晚霞");

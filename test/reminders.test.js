@@ -5,8 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { createQQBot, sendPlainText } from "../src/qqbot.js";
 import { dispatchDueReminder, reminderTimestamp, runReminderScheduler } from "../src/reminders.js";
-import { QgentStore } from "../src/storage.js";
-import { executeQgentTool, qgentTools, reminderToolNames } from "../src/tools.js";
+import { SqliteStore } from "../src/storage.js";
+import { executeLocalTool, localTools, reminderToolNames } from "../src/tools.js";
 
 const alice = { scope: "c2c", targetId: "alice" };
 const group = { scope: "group", targetId: "group-one" };
@@ -14,7 +14,7 @@ const tomorrow = Math.ceil(Date.now() / 1000) * 1000 + 86_400_000;
 
 function database(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-reminder-"));
-  const store = new QgentStore({ dbPath: path.join(dir, "test.db") });
+  const store = new SqliteStore({ dbPath: path.join(dir, "test.db") });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   return store;
 }
@@ -24,7 +24,7 @@ function argsAt(instant = tomorrow) {
 }
 
 function tool(store, name, args, target = alice, userId = "alice", requestId) {
-  return executeQgentTool({
+  return executeLocalTool({
     store, userId, reminderTarget: target, requestId, call: { name, arguments: JSON.stringify(args) },
   });
 }
@@ -52,11 +52,11 @@ test("reminder wall clock validation handles calendar dates, gaps and both sides
 
 test("reminder tools validate arguments, bind ownership and conversation, and reuse write receipts", async (t) => {
   const store = database(t);
-  for (const schema of qgentTools.filter((item) => reminderToolNames.has(item.name))) {
+  for (const schema of localTools.filter((item) => reminderToolNames.has(item.name))) {
     assert.equal(schema.parameters.additionalProperties, false);
     for (const key of schema.parameters.required ?? []) assert.ok(Object.hasOwn(schema.parameters.properties, key));
   }
-  const create = (args, target = group) => tool(store, "qgent_create_reminder", args, target, "alice", "g:msg-1");
+  const create = (args, target = group) => tool(store, "create_reminder", args, target, "alice", "g:msg-1");
   const args = { ...argsAt(), content: "O'Brien 在群里取件" };
   const first = await create(args);
   assert.equal(first.status, "pending");
@@ -69,15 +69,15 @@ test("reminder tools validate arguments, bind ownership and conversation, and re
   for (const target of [null, { scope: "guild", targetId: "room" }, { scope: "group", targetId: "" },
     { scope: "c2c", targetId: "bob" }]) await assert.rejects(create(args, target));
   for (const [target, user] of [[group, "bob"], [alice, "alice"], [{ scope: "group", targetId: "other" }, "alice"]]) {
-    assert.equal((await tool(store, "qgent_list_reminders", {}, target, user)).count, 0);
-    await assert.rejects(tool(store, "qgent_cancel_reminder", { id: first.id }, target, user, "cancel"));
+    assert.equal((await tool(store, "list_reminders", {}, target, user)).count, 0);
+    await assert.rejects(tool(store, "cancel_reminder", { id: first.id }, target, user, "cancel"));
   }
-  for (const id of [0, -1, 1.2, "1 OR 1=1"]) await assert.rejects(tool(store, "qgent_cancel_reminder", { id }, group));
+  for (const id of [0, -1, 1.2, "1 OR 1=1"]) await assert.rejects(tool(store, "cancel_reminder", { id }, group));
   assert.equal(byId(store, first.id, group).content, args.content);
-  const cancel = () => tool(store, "qgent_cancel_reminder", { id: first.id }, group, "alice", "g:msg-2");
+  const cancel = () => tool(store, "cancel_reminder", { id: first.id }, group, "alice", "g:msg-2");
   assert.equal((await cancel()).status, "cancelled");
   assert.equal((await cancel()).duplicate, true);
-  assert.equal((await tool(store, "qgent_list_reminders", { status: "cancelled" }, group)).count, 1);
+  assert.equal((await tool(store, "list_reminders", { status: "cancelled" }, group)).count, 1);
   await dispatchDueReminder({ store, now: () => tomorrow, send: () => assert.fail("cancelled reminder") });
   assert.equal(byId(store, first.id, group).status, "cancelled");
   assert.equal(store.getWriteReceipts("alice").length, 2);
@@ -88,13 +88,13 @@ test("a legacy database upgrades in place and a restart sends only reminders ins
   store.addNote("alice", { content: "原有笔记" });
   store.db.exec("DROP TABLE reminders");
   store.close();
-  const upgraded = new QgentStore({ dbPath: store.dbPath });
+  const upgraded = new SqliteStore({ dbPath: store.dbPath });
   assert.equal(upgraded.searchNotes("alice").notes[0].content, "原有笔记");
   const late = upgraded.addReminder("alice", argsAt(tomorrow - 16 * 60_000), alice);
   const due = upgraded.addReminder("alice", argsAt(tomorrow - 60_000), alice);
   const future = upgraded.addReminder("alice", argsAt(tomorrow + 60_000), alice);
   upgraded.close();
-  const reopened = new QgentStore({ dbPath: store.dbPath });
+  const reopened = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => reopened.close());
   const sends = [];
   const tick = () => dispatchDueReminder({ store: reopened, now: () => tomorrow,
@@ -112,7 +112,7 @@ test("the atomic claim prevents concurrent sends or cancellation of an in-flight
   const { id } = store.addReminder("alice", argsAt(), alice);
   let acknowledge;
   const sending = dispatchDueReminder({ store, now: () => tomorrow, send: () => new Promise((r) => { acknowledge = r; }) });
-  const other = new QgentStore({ dbPath: store.dbPath });
+  const other = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => other.close());
   assert.equal(byId(other, id).status, "sending");
   assert.throws(() => other.cancelReminder("alice", { id }, alice), /可取消/);
@@ -128,7 +128,7 @@ test("an accepted send with a failed SQLite update recovers as unknown and never
   t.mock.method(store, "finishReminder", () => { throw new Error("disk I/O"); });
   await assert.rejects(dispatchDueReminder({ store, now: () => tomorrow, send: async () => ({ id: "accepted" }) }), /I\/O/);
   store.close();
-  const reopened = new QgentStore({ dbPath: store.dbPath });
+  const reopened = new SqliteStore({ dbPath: store.dbPath });
   t.after(() => reopened.close());
   await dispatchDueReminder({ store: reopened, now: () => tomorrow + 120_000, send: () => assert.fail("ambiguous send replayed") });
   assert.equal(byId(reopened, id).status, "unknown");

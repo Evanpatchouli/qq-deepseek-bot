@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WeatherClient } from "../src/weather.js";
 import { DeepSeekClient } from "../src/deepseek.js";
-import { executeQgentTool } from "../src/tools.js";
+import { executeLocalTool } from "../src/tools.js";
 
 const data = { city: "乌鲁木齐", weather: "晴", temperature: 0, report_time: "2026-09-14 10:00:00" };
 const ok = () => ({ ok: true, json: async () => data });
@@ -58,10 +58,10 @@ test("network error does not expose credentials", async () => {
 
 test("weather tool cannot touch private storage and validates arguments", async () => {
   const weather = new WeatherClient({ apiKey: "x", fetchImpl: async () => ok() });
-  const call = { name: "qgent_get_weather", arguments: '{"city":"北京"}' };
-  assert.equal((await executeQgentTool({ call, userId: "user-a", weather })).success, true);
-  await assert.rejects(executeQgentTool({ call, weather }), /用户标识/);
-  await assert.rejects(executeQgentTool({ call: { ...call, arguments: "{" }, userId: "user-a", weather }), /JSON/);
+  const call = { name: "get_weather", arguments: '{"city":"北京"}' };
+  assert.equal((await executeLocalTool({ call, userId: "user-a", weather })).success, true);
+  await assert.rejects(executeLocalTool({ call, weather }), /用户标识/);
+  await assert.rejects(executeLocalTool({ call: { ...call, arguments: "{" }, userId: "user-a", weather }), /JSON/);
 });
 
 for (const failed of [false, true]) {
@@ -72,9 +72,9 @@ for (const failed of [false, true]) {
     let requests = 0;
     client.client.responses.create = async (request) => {
       requests++;
-      assert.ok(request.tools.some((tool) => tool.name === "qgent_get_weather"));
+      assert.ok(request.tools.some((tool) => tool.name === "get_weather"));
       assert.ok(request.tools.some((tool) => tool.type === "web_search"));
-      if (requests === 1) return { output: [{ type: "function_call", name: "qgent_get_weather", call_id: "w1", arguments: '{"city":"北京"}' }] };
+      if (requests === 1) return { output: [{ type: "function_call", name: "get_weather", call_id: "w1", arguments: '{"city":"北京"}' }] };
       const result = JSON.parse(request.input.at(-1).output);
       assert.equal(result.success, !failed);
       return { output_text: failed ? "查询失败" : "天气已查询" };
@@ -90,7 +90,7 @@ test("repeated weather calls stop at configured round limit", async () => {
   let requests = 0;
   client.client.responses.create = async () => {
     requests++;
-    return { output: [{ type: "function_call", name: "qgent_get_weather", call_id: String(requests), arguments: '{"city":"北京"}' }] };
+    return { output: [{ type: "function_call", name: "get_weather", call_id: String(requests), arguments: '{"city":"北京"}' }] };
   };
   await assert.rejects(client.chat({ history: [], prompt: "天气", userId: "a" }), /round limit/);
   assert.equal(requests, 2);

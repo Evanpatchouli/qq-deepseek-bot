@@ -9,7 +9,7 @@ import { DeepSeekClient } from "../src/deepseek.js";
 import { ConversationMemory } from "../src/memory.js";
 import { createQQBot } from "../src/qqbot.js";
 import { encodeQQVoice } from "../src/media.js";
-import { QgentStore } from "../src/storage.js";
+import { SqliteStore } from "../src/storage.js";
 
 const pcm = Buffer.alloc(24_000 * 2);
 const wav = pcmToWav(pcm, 24_000);
@@ -145,7 +145,7 @@ test("voice capability questions, quotations and opt-outs still get text", async
   for (const [index, content] of ["讲个笑话", "你支持用语音回复吗？", "怎么用语音回复？", "翻译‘用语音回复’",
     "用语音回复我，算了别发语音", "我用语音回答过这个问题"].entries()) {
     await h.c2c({ id: `text-${index}`, content });
-    assert.match(h.llm.at(-1).instructions, /Qgent 支持在 QQ 收发语音/);
+    assert.match(h.llm.at(-1).instructions, /你可以在 QQ 收发语音/);
     assert.doesNotMatch(h.llm.at(-1).instructions, /本次答复会朗读/);
     assert.equal(h.requests.at(-1).body.msg_type, 2, content);
   }
@@ -167,10 +167,10 @@ test("a clarification can keep the original voice request without carrying it to
       case clarification:
         assert.ok(input.some((item) => item.role === "user" && item.content === initial));
         assert.match(instructions, /随后只澄清对象、地点、内容或补充细节，沿用该方式/);
-        return `[[QGENT_VOICE]]\n${greeting}`;
+        return `[[REPLY_VOICE]]\n${greeting}`;
       case "用语音说，等等，还是用文字回复吧":
-        assert.doesNotMatch(instructions, /\[\[QGENT_VOICE\]\]/);
-        return "[[QGENT_VOICE]]\n这次给你文字。";
+        assert.doesNotMatch(instructions, /\[\[REPLY_VOICE\]\]/);
+        return "[[REPLY_VOICE]]\n这次给你文字。";
       default:
         assert.match(instructions, /本轮默认发文字.*换了话题.*用本轮的默认方式/);
         return "这是另一个话题的回答。";
@@ -185,18 +185,18 @@ test("a clarification can keep the original voice request without carrying it to
   assert.deepEqual(h.requests.filter(({ pathname }) => pathname === "/v1/tools/tts").map(({ body }) => body.text),
     ["你好！", greeting]);
   assert.equal(h.requests.at(-1).body.markdown.content, "这次给你文字。");
-  assert.doesNotMatch(JSON.stringify(h.memory.get("c2c:alice")), /QGENT_VOICE/);
+  assert.doesNotMatch(JSON.stringify(h.memory.get("c2c:alice")), /REPLY_VOICE/);
 });
 
 test("the private reply-format card reflects the user's default and sends setting commands", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qgent-reply-format-"));
   const dbPath = path.join(dir, "test.db");
-  const store = new QgentStore({ dbPath });
+  const store = new SqliteStore({ dbPath });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const h = setup(t, ({ pathname }) => {
     if (pathname === "/v1/tools/tts") return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
   }, { store, respond: ({ input }) => input.at(-1).content === "我在开会，不方便听"
-    ? "[[QGENT_TEXT]]\n给你文字。" : "收到。" });
+    ? "[[REPLY_TEXT]]\n给你文字。" : "收到。" });
 
   const say = (id, content) => h.c2c({ id, content });
   const lastMessage = () => h.requests.at(-1).body;
@@ -225,7 +225,7 @@ test("the private reply-format card reflects the user's default and sends settin
   assert.equal(lastMessage().keyboard, undefined);
   assert.match(lastMessage().markdown.content, /默认使用语音回复/);
   await say("reset", "/reset");
-  const reopened = new QgentStore({ dbPath });
+  const reopened = new SqliteStore({ dbPath });
   try { assert.equal(reopened.preferenceValue("alice", "回复方式"), "语音"); } finally { reopened.close(); }
   await say("ordinary", "说个笑话");
   assert.equal(lastMessage().msg_type, 7);

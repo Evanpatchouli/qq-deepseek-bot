@@ -88,7 +88,7 @@ const menu = {
 
 try {
   const result = await api.request(accessToken, "PUT", "/v2/menu", { menu });
-  console.log("✅ Qgent 自定义菜单配置成功！");
+  console.log("✅ QQ 自定义菜单配置成功！");
   console.log(result);
 } catch (error) {
   console.error("❌ 菜单配置失败：");

@@ -12,4 +12,4 @@ fi
 echo "▶ 正在进入容器 $CONTAINER_NAME 执行 npm run menu:setup ..."
 docker exec "$CONTAINER_NAME" npm run menu:setup
 
-echo "✅ Qgent 自定义菜单配置完成"
+echo "✅ QQ 自定义菜单配置完成"

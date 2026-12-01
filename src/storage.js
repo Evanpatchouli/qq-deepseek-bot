@@ -9,6 +9,8 @@ import { checkCity, checkPreference, checkPreferenceName, PreferenceInputError }
 import { nextWeatherCheck, weatherCheckWindow } from "./weather-subscriptions.js";
 
 const DATABASE_TIMEOUT_MS = 5000;
+// Existing receipts include this prefix in both the stored name and the idempotency hash.
+const RECEIPT_TOOL_PREFIX = "qgent_";
 // SQL identifiers come exclusively from this allowlist. All record values are bound.
 const recordTables = {
   ledger: { table: "ledger", columns: "id, entry_type AS type, amount_minor, currency, category, note, occurred_on, created_at" },
@@ -67,7 +69,7 @@ function normalizeTags(tags) {
   return "";
 }
 
-export class QgentStore {
+export class SqliteStore {
   constructor({ dbPath, timeZone = "Asia/Shanghai", databaseFactory = openDatabase }) {
     this.dbPath = path.resolve(dbPath);
     this.timeZone = timeZone;
@@ -209,8 +211,9 @@ export class QgentStore {
   }
 
   executeWriteOnce(userId, requestId, toolName, args, execute) {
+    const receiptName = RECEIPT_TOOL_PREFIX + toolName;
     const canonical = JSON.stringify(Object.fromEntries(Object.keys(args).sort().map((key) => [key, args[key]])));
-    const operationKey = createHash("sha256").update(`${toolName}:${canonical}`).digest("hex");
+    const operationKey = createHash("sha256").update(`${receiptName}:${canonical}`).digest("hex");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const previous = this.db.prepare(`SELECT result FROM tool_receipts
@@ -223,7 +226,7 @@ export class QgentStore {
       if (result?.success !== true) throw new Error("写入未成功");
       this.db.prepare(`INSERT INTO tool_receipts
         (user_id, request_id, operation_key, tool_name, result, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(userId, requestId, operationKey, toolName, JSON.stringify(result), this.nowIso());
+        .run(userId, requestId, operationKey, receiptName, JSON.stringify(result), this.nowIso());
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -240,7 +243,10 @@ export class QgentStore {
           AND (? IS NULL OR tool_name NOT IN ('qgent_create_reminder', 'qgent_cancel_reminder', 'qgent_set_preference',
               'qgent_delete_preference', 'qgent_subscribe_weather', 'qgent_cancel_weather_subscription') OR instr(request_id, ?) = 1)
           ORDER BY rowid DESC LIMIT 10`).all(userId, prefix, prefix);
-    return rows.map((row) => ({ name: row.tool_name, ...JSON.parse(row.result) }));
+    return rows.map((row) => ({
+      name: row.tool_name.replace(/^qgent_/, ""),
+      ...JSON.parse(row.result),
+    }));
   }
 
   getMessageResult(userId, requestId) {
@@ -549,7 +555,7 @@ export class QgentStore {
 
   updateRecord(userId, requestId, kind, changes) {
     if (!requestId) throw new RecordInputError("缺少来源消息，请重新发送修改请求。");
-    return this.executeWriteOnce(userId, requestId, "qgent_update_" + kind, changes, () => this.#editRecord(userId, kind, changes));
+    return this.executeWriteOnce(userId, requestId, "update_" + kind, changes, () => this.#editRecord(userId, kind, changes));
   }
 
   #editRecord(userId, kind, changes) {
@@ -589,7 +595,7 @@ export class QgentStore {
   }
 
   confirmRecordDeletion(userId, requestId, { kind, id, fingerprint, expiresAt }) {
-    return this.executeWriteOnce(userId, requestId, "qgent_delete_record", { kind, id }, () => {
+    return this.executeWriteOnce(userId, requestId, "delete_record", { kind, id }, () => {
       if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) throw new RecordInputError("删除确认已过期，请重新查看要删除的记录。");
       if (this.prepareRecordDeletion(userId, { kind, id }).fingerprint !== fingerprint) {
         throw new RecordInputError("记录在预览后已修改，请重新查看并确认删除。");
@@ -753,7 +759,7 @@ export class QgentStore {
   }
 }
 
-// Maintenance uses independent connections, never QgentStore initialization/migrations.
+// Maintenance uses independent connections, never SqliteStore initialization/migrations.
 // VACUUM INTO creates a consistent SQLite snapshot, including committed WAL pages.
 function openSnapshotSource(sourcePath) {
   const filename = path.resolve(sourcePath);
@@ -772,7 +778,7 @@ function checkSnapshot(database) {
   }
   const tables = new Set(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
   for (const name of ["notes", "ledger", "moments"]) {
-    if (!tables.has(name)) throw new Error(`不是可识别的 Qgent 数据库，缺少表 ${name}`);
+    if (!tables.has(name)) throw new Error(`不是可识别的应用数据库，缺少表 ${name}`);
   }
   if (database.prepare("PRAGMA foreign_key_check").all().length) throw new Error("SQLite 外键校验失败");
 }
