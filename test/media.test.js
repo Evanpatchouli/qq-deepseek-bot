@@ -210,7 +210,7 @@ test("the private reply-format card reflects the user's default and sends settin
   ]);
   for (const [index, format] of ["voice", "text", "auto"].entries()) {
     assert.deepEqual(buttons[index].action, { type: 2, data: `/reply-format-${format}`, enter: true,
-      permission: { type: 0, specify_user_ids: ["alice"] } });
+      permission: { type: 2 } });
   }
   assert.equal(store.getWriteReceipts("alice", "c2c:alice:message:open-card").length, 0);
 
@@ -239,6 +239,9 @@ test("the private reply-format card reflects the user's default and sends settin
   await h.c2c({ id: "bob", content: "说个笑话", author: { user_openid: "bob" } });
   assert.equal(lastMessage().msg_type, 2);
   assert.equal(store.preferenceValue("bob", "回复方式"), undefined);
+  await h.c2c({ id: "bob-setting", content: buttons[1].action.data, author: { user_openid: "bob" } });
+  assert.equal(store.preferenceValue("bob", "回复方式"), "文本");
+  assert.equal(store.preferenceValue("alice", "回复方式"), "语音");
   await h.group({ id: "group-normal", content: "说个笑话" });
   assert.equal(lastMessage().msg_type, 2);
 

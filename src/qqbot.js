@@ -58,7 +58,8 @@ async function sendReplyFormatCard(bot, msg, current = "auto") {
       type: 2,
       data: `/reply-format-${format}`,
       enter: true,
-      permission: { type: 0, specify_user_ids: [msg.senderId] },
+      // The card is private and settings are bound to the incoming sender.
+      permission: { type: 2 },
     },
   }));
   const content = `## 默认回复方式\n\n当前：**${label}**\n\n按钮只填入指令时，点发送即可。`;
