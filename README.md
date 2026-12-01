@@ -9,8 +9,8 @@ QQ Bot Node.js SDK（`@tencent-connect/qqbot-nodejs`）及其文档仅提供接�
 ## 功能
 
 - WebSocket 长连接，无需公网 Webhook 地址
-- QQ C2C 私聊、群聊文本消息
-- 频道（Guild）和频道私信（DM）文本回复
+- QQ C2C 私聊、群聊文本接收和 Markdown 回复
+- 图片和图片表情包理解、QQ 内置表情、语音转写与语音回复
 - 群聊默认仅在 `@机器人` 时回复
 - DeepSeek 多轮上下文（内存缓存）
 - DeepSeek Responses API
@@ -245,6 +245,16 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 ```
 
 无需修改业务代码。
+
+### 图片、表情包和语音
+
+- **图片和表情包**。直接发图，或配文字问“图里写了什么？”。图片请求使用 `deepseek-flash`，纯文本请求沿用 `DEEPSEEK_MODEL`。支持 JPEG、PNG、GIF 和 WebP，每条消息最多 3 张，单张不超过 4 MiB。QQ 有下发图片附件时会读取画面，仅下发表情名称时按名称回应。QQ 内置表情会转换成可读的表情符号或名称。[DeepSeek 图像理解](https://api-docs.deepseek.com/zh-cn/guides/vision/)
+- **语音提问**。直接发 QQ 语音。Qgent 优先用 QQ 提供的 WAV，必要时尝试原始 SILK，调用 DeepSeek 转写。识别失败时使用 QQ 随消息提供的参考转写，语音无法读取时会提示重发。DeepSeek 转写支持最长 120 秒和 8 MiB 的音频。[DeepSeek 语音识别](https://api-docs.deepseek.com/zh-cn/guides/asr/)
+- **语音回复**。语音提问默认收到语音回复。文字提问时，发送 `/voice 讲个小故事` 也可让 Qgent 用语音回答。回答通过 DeepSeek 朗读并以 QQ 语音条发送，失败时会给文字版。[DeepSeek 语音合成](https://api-docs.deepseek.com/zh-cn/guides/tts/) · [QQ 富媒体消息](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/rich-media.html)
+
+群聊沿用 `@机器人` 规则。图片和音频会提交给配置的 DeepSeek 服务处理，原始媒体留在当次请求，会话历史仅保留图片占位和语音转写。使用代理时，代理也需支持 Responses 图片输入及 `/v1/tools/asr`、`/v1/tools/tts`。这些功能使用现有的 DeepSeek 配置，无需新增环境变量或数据库迁移。
+
+更新后执行 `docker compose up -d --build`。在 QQ 私聊以及可投递这类消息的测试群分别发送一张无正文图片、一个内置表情或表情包，再录一句语音。核对图片理解、表情回应和可播放的语音条。
 
 ---
 
@@ -565,7 +575,7 @@ Qgent 可以在 QQ C2C 私聊中直接调用 DeepSeek 官方余额接口查询�
 /balance
 ```
 
-QQ 单聊自定义菜单中的“更多 → 余额查询”也会发送同一命令。群聊、频道和频道私信不会返回余额数据。
+QQ 单聊自定义菜单中的“更多 → 余额查询”也会发送同一命令。余额查询仅在 QQ 单聊开放。
 
 余额接口默认使用 `https://api.deepseek.com`，可通过以下配置调整超时时间和接口地址：
 
@@ -592,7 +602,9 @@ QGENT_BALANCE_ALLOWED_OPENIDS=你的QQ_C2C_OpenID
 
 ## 10. Qgent System Prompt
 
-QQ 消息按纯文本展示。程序会在每次 DeepSeek 请求的统一指令中追加纯文本回复规则，即使自定义了 `SYSTEM_PROMPT` 也生效：不使用 Markdown 标题、加粗、斜体、引用、代码围栏、行内代码、表格或链接语法；用自然段、换行和中文序号组织内容，链接直接提供完整网址，代码按纯文本展示。更新后执行 `docker compose up -d --build` 生效，无需新增环境变量或数据库迁移。
+QQ 单聊和群聊回复默认使用原生 Markdown。程序会在每次 DeepSeek 请求的统一指令中追加 QQ 排版规则，即使自定义了 `SYSTEM_PROMPT` 也生效。简短回复用普通文字，长内容可使用标题、加粗、列表、块引用和链接。比较多项时用列表，代码按普通文本逐行展示。检测到表格、反引号或 HTML 等格式，或 QQ 明确拒绝 Markdown 格式时，回复改用纯文本。一次性提醒和天气提醒继续用主动纯文本发送。[QQ Markdown 支持格式](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)
+
+更新后执行 `docker compose up -d --build`，无需新增环境变量或数据库迁移。可在 QQ 私聊及测试群 `@机器人` 发送“请用标题、加粗和列表介绍你能做什么”，在客户端看排版是否正常，再用 `/help` 和 `/reset` 核对命令回复。
 
 推荐给 Qgent 设置稳定的人格：
 
@@ -726,9 +738,9 @@ Cannot find module '/app/scripts/setup-menu.js'
 
 1. 确保机器人已开通实际使用场景对应的消息能力和事件权限。
 2. `AppSecret` 和 `DeepSeek API Key` 只放服务器环境变量，不要放前端。
-3. `markdownSupport` 当前建议保持为 `false`，避免未开通 QQ Markdown 权限时发送失败。
+3. WebSocket 订阅范围为 QQ 单聊和群聊。`markdownSupport` 已为这两种场景启用，发送 `msg_type=2` 和 `markdown.content`，无需申请模板。[QQ Markdown 能力说明](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/type/markdown.html)
 4. 普通聊天使用被动回复。到期提醒通过单聊或群聊的主动文本接口发送，目标 OpenID 来自创建提醒时的 QQ 事件。[发送单聊消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_messages.post.html) · [发送群聊消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html)
-5. C2C 流式消息属于 QQ 私聊专属能力；当前为了让群聊、频道和私聊共用稳定链路，统一采用非流式 AI 回复。
+5. QQ 单聊和群聊的 AI 回复均采用非流式发送。
 6. QQ 自定义菜单用于单聊场景；群聊应使用指令面板。
 7. 配置菜单成功后，QQ 客户端可能需要重新进入会话或重启后才显示最新菜单。
 
@@ -752,6 +764,7 @@ qq-deepseek-bot/
 │   ├── qqbot.js
 │   ├── deepseek.js
 │   ├── memory.js
+│   ├── media.js
 │   ├── records.js
 │   ├── preferences.js
 │   ├── dates.js
@@ -829,7 +842,7 @@ qq-deepseek-bot/
 2. P1 一次性提醒已上线，支持创建、查询、取消和重启恢复。[使用说明与实测结果](#一次性提醒)
 3. P1 记录修改与撤销已实现，支持按编号更正、删除预览和本人确认。[使用说明](#更正或撤销记录)
 4. P2 已实现长期偏好、按需生活回顾和本人私聊订阅的天气提醒。[偏好用法](#长期偏好) · [生活回顾](#按需生活回顾) · [天气订阅](#私聊天气订阅)
-5. P3 / P4：根据实际需求评估流式回复、群聊指令面板、图片、语音及轻量管理功能。
+5. P3 已实现图片、表情和语音接入，待 QQ 真机验收。C2C 流式回复暂缓。群聊指令面板和轻量管理功能按实际需求评估。
 
 继续保持单进程、SQLite 和少依赖，当前不预先引入 Redis、任务队列或额外数据库。
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { QQBot } from "@tencent-connect/qqbot-nodejs";
 import { QgentStore } from "../src/storage.js";
 import { executeQgentTool } from "../src/tools.js";
 import { DeepSeekClient } from "../src/deepseek.js";
@@ -202,7 +203,7 @@ test("bounded queue and rate limits reject excess without poisoning later jobs",
   await assert.rejects(enqueue("a", [["user:a", 2]], () => {}), /频繁/);
 });
 
-test("group mention filtering runs before sanitizing; Guild and DM still reply", async (t) => {
+test("group mention filtering runs before sanitizing; channel messages are ignored", async (t) => {
   const h = harness(t, async ({ prompt }) => `回答 ${prompt}`);
   const dispatch = async (message) => {
     const ctx = { message, bot: { appId: "test" }, state: {}, log: {}, stop() {} };
@@ -215,14 +216,74 @@ test("group mention filtering runs before sanitizing; Guild and DM still reply",
   assert.equal(h.replies.at(-1).content, "回答 你好");
   await dispatch(h.message("g3", "<@test> 自回声", "a", { kind: "group", groupOpenid: "g", senderIsBot: true }));
   assert.equal(h.replies.length, 1);
-  h.bot.messageApi = {
-    sendChannelMessage: async (args) => h.replies.push(args),
-    sendDmMessage: async (args) => h.replies.push(args),
-  };
   await dispatch(h.message("guild1", "频道", "a", { kind: "guild", channelId: "channel" }));
-  assert.equal(h.replies.at(-1).channelId, "channel");
   await dispatch(h.message("dm1", "私信", "a", { kind: "dm", guildId: "guild" }));
-  assert.equal(h.replies.at(-1).guildId, "guild");
+  assert.equal(h.replies.length, 1);
+});
+
+test("QQ sends native Markdown in C2C and groups, with plain text for unsupported formats", async (t) => {
+  const store = database(t);
+  const client = aiClient({ store });
+  const markdown = "## 今日天气\n\n- **气温** 18℃\n- [来源](https://example.com)";
+  const unsupported = "| 地点 | 气温 |\n| --- | --- |\n| 杭州 | 18℃ |";
+  const code = "答案是 `18`。";
+  let aiCalls = 0;
+  client.client.responses.create = async ({ instructions, input }) => {
+    aiCalls++;
+    assert.match(instructions, /QQ 自定义 Markdown/);
+    assert.match(instructions, /不要用表格、代码围栏/);
+    const content = input.at(-1).content;
+    return { output_text: content === "表格" ? unsupported : content === "代码" ? code : markdown };
+  };
+  let onMessage;
+  const bot = createQQBot({ qqConfig: { appId: "test", appSecret: "fake", balanceAllowedOpenIds: ["a"] },
+    ai: client, memory: new ConversationMemory(), state: { messagesProcessed: 0 }, botFactory: (options) => {
+      assert.equal(options.intents, 1 << 25);
+      const sdk = new QQBot(options);
+      const on = sdk.on.bind(sdk);
+      sdk.on = (event, listener) => {
+        if (event === "message") onMessage = listener;
+        return on(event, listener);
+      };
+      return sdk;
+    } });
+  t.mock.method(bot, "sendTyping", async () => {});
+  t.mock.method(bot.tokenManager, "getAccessToken", async () => "test-token");
+  const posts = [];
+  let rejectMarkdown = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    posts.push({ path: new URL(url).pathname, body });
+    if (rejectMarkdown && body.msg_type === 2) {
+      return Response.json({ code: 40034011, message: "invalid markdown" }, { status: 400 });
+    }
+    return Response.json({ id: "qq-message" });
+  });
+  const send = (scope, targetId, messageId, content) => onMessage({}, { kind: scope, senderId: "a",
+    messageId, content, replyTarget: { scope, targetId } });
+  await send("c2c", "a", "private-md", "天气");
+  await send("group", "g", "group-md", "天气");
+  assert.deepEqual(posts.map(({ path, body: { msg_seq, ...body } }) => {
+    assert.ok(Number.isInteger(msg_seq));
+    return { path, body };
+  }), [
+    { path: "/v2/users/a/messages", body: { markdown: { content: markdown }, msg_type: 2, msg_id: "private-md" } },
+    { path: "/v2/groups/g/messages", body: { markdown: { content: markdown }, msg_type: 2, msg_id: "group-md" } },
+  ]);
+  for (const [prompt, answer] of [["表格", unsupported], ["代码", code]]) {
+    await send("c2c", "a", prompt, prompt);
+    const { msg_seq, ...body } = posts.at(-1).body;
+    assert.ok(Number.isInteger(msg_seq));
+    assert.deepEqual(body, { msg_id: prompt, msg_type: 0, content: answer });
+  }
+  rejectMarkdown = true;
+  await send("group", "g", "fallback", "天气");
+  assert.deepEqual(posts.slice(-2).map(({ body }) => [body.msg_type, body.msg_id]), [[2, "fallback"], [0, "fallback"]]);
+  assert.equal(posts.at(-1).body.content, markdown);
+  rejectMarkdown = false;
+  await send("group", "g", "group-md", "天气");
+  assert.deepEqual(posts.at(-1).body.markdown, { content: markdown });
+  assert.equal(aiCalls, 5);
 });
 
 test("redelivered reset cannot erase newer conversation turns", async (t) => {
@@ -305,11 +366,6 @@ test("QQ reminders use the inbound conversation through the AI loop, survive res
       results.push(JSON.parse(last.output));
       return { output_text: "工具返回结果已收到" };
     }
-    if (last.content === "频道消息") {
-      assert.ok(!tools.some((tool) => tool.name === "qgent_create_reminder"));
-      assert.match(instructions, /当前会话无法/);
-      return { output_text: "请在私聊设置提醒" };
-    }
     assert.ok(tools.some((tool) => tool.name === "qgent_create_reminder"));
     assert.ok(tools.some((tool) => tool.type === "web_search"));
     if (last.content === "记提醒") assert.match(instructions, /15:12:34/);
@@ -342,9 +398,6 @@ test("QQ reminders use the inbound conversation through the AI loop, survive res
   await sendGroup("m7", "时间有误");
   assert.equal(results.at(-1).success, false);
   assert.match(results.at(-1).error, /时间已过/);
-  h.bot.messageApi = { sendChannelMessage: async (args) => h.replies.push(args) };
-  await h.send(h.message("guild", "频道消息", "a", { kind: "guild", channelId: "channel" }));
-  assert.equal(h.replies.at(-1).content, "请在私聊设置提醒");
 });
 
 test("a reminder tool loop hits the total round limit without creating duplicate reminders", async (t) => {

@@ -5,7 +5,7 @@ import { DeepSeekBalanceClient } from "./balance.js";
 import { WeatherClient } from "./weather.js";
 import { QgentStore } from "./storage.js";
 import { startHealthServer } from "./health.js";
-import { createQQBot } from "./qqbot.js";
+import { createQQBot, sendPlainText } from "./qqbot.js";
 import { runReminderScheduler } from "./reminders.js";
 import { runWeatherScheduler } from "./weather-subscriptions.js";
 
@@ -44,7 +44,7 @@ const healthServer = startHealthServer({
 const abortController = new AbortController();
 const reminderLoop = runReminderScheduler({
   store,
-  send: (target, content) => bot.sendText(target, content),
+  send: (target, content) => sendPlainText(bot, target, content),
   isReady: () => state.ready,
   signal: abortController.signal,
 });

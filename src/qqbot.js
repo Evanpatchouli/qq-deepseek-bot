@@ -1,5 +1,7 @@
 import {
   QQBot,
+  MsgType,
+  MediaFileType,
   contentSanitizer,
   mentionGate,
   messageFilter,
@@ -8,44 +10,54 @@ import { createMessageQueue } from "./message-queue.js";
 import { formatDeepSeekBalance } from "./balance.js";
 import { RecordInputError, recordLabel, RecordTurn, savedStatus } from "./records.js";
 import { handlePersonalCommand } from "./preferences.js";
+import { encodeQQVoice, MediaInputError, readQQMedia } from "./media.js";
+
+const GROUP_AND_C2C_INTENT = 1 << 25;
+const MARKDOWN_FORMAT_ERRORS = new Set([40034011, 40034124]);
+
+function supportsMarkdown(content) {
+  if (/`|^ {0,3}~{3,}|<!--|<\/?[a-z][a-z\d-]*(?=[\s/>])/im.test(content)) return false;
+  return !content.split("\n").some((line) => line.includes("|") &&
+    /^\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)*\s*\|?$/.test(line.trim()));
+}
 
 function conversationKey(msg) {
   if (msg.kind === "c2c") return `c2c:${msg.senderId}`;
-  if (msg.kind === "group") {
-    const groupId = msg.groupOpenid || msg.replyTarget?.targetId || "unknown";
-    return `group:${groupId}:user:${msg.senderId}`;
-  }
-  if (msg.kind === "guild") return `guild:${msg.channelId || "unknown"}:user:${msg.senderId}`;
-  if (msg.kind === "dm") return `dm:${msg.guildId || "unknown"}:user:${msg.senderId}`;
-  return `${msg.kind}:${msg.senderId}`;
+  const groupId = msg.groupOpenid || msg.replyTarget.targetId;
+  return `group:${groupId}:user:${msg.senderId}`;
 }
 
-async function sendReply(bot, qqConfig, msg, content) {
-  if ((msg.kind === "c2c" || msg.kind === "group") && msg.replyTarget) {
-    return bot.sendText({ ...msg.replyTarget, msgId: msg.messageId }, content);
+export function sendPlainText(bot, target, content) {
+  return bot.send({ target, msgType: MsgType.TEXT, content });
+}
+
+async function sendReply(bot, msg, content) {
+  const target = { ...msg.replyTarget, msgId: msg.messageId };
+  // QQ can interpret mentions in both Markdown and plain text.
+  const reply = content.replace(/<(?=@|\/?qqbot-)/gi, "＜");
+  if (supportsMarkdown(reply)) {
+    try {
+      // With markdownSupport enabled, the SDK sends markdown.content and msg_type 2.
+      return await bot.sendText(target, reply);
+    } catch (error) {
+      if (!MARKDOWN_FORMAT_ERRORS.has(error?.bizCode)) throw error;
+      console.warn("[qq] markdown rejected; retrying as plain text", { code: error.bizCode });
+    }
   }
+  return sendPlainText(bot, target, reply);
+}
 
-  const creds = { appId: qqConfig.appId, clientSecret: qqConfig.appSecret };
-
-  if (msg.kind === "guild" && msg.channelId) {
-    return bot.messageApi.sendChannelMessage({
-      channelId: msg.channelId,
-      content,
-      creds,
-      msgId: msg.messageId,
-    });
+async function sendVoiceReply(bot, ai, msg, answer) {
+  try {
+    const buffer = await encodeQQVoice(await ai.speak(answer));
+    const result = await bot.sendMedia({ target: { ...msg.replyTarget, msgId: msg.messageId },
+      fileType: MediaFileType.VOICE, fileName: "qgent.silk", buffer });
+    if (result.message?.id) return;
+    throw new Error("QQ did not confirm voice delivery");
+  } catch (error) {
+    console.warn("[media] voice reply fallback", { name: error?.name, code: error?.bizCode });
   }
-
-  if (msg.kind === "dm" && msg.guildId) {
-    return bot.messageApi.sendDmMessage({
-      guildId: msg.guildId,
-      content,
-      creds,
-      msgId: msg.messageId,
-    });
-  }
-
-  throw new Error(`Unsupported QQ message kind: ${msg.kind}`);
+  return sendReply(bot, msg, `语音暂时发不出去，先给你文字版。\n\n${answer}`);
 }
 
 function balanceAuthorized(qqConfig, msg) {
@@ -60,7 +72,8 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
     appSecret: qqConfig.appSecret,
     // SDK debug logs include the full HTTP request and response bodies.
     logger: { info: console.info, warn: console.warn, error: console.error },
-    markdownSupport: false,
+    intents: GROUP_AND_C2C_INTENT,
+    markdownSupport: true,
   });
 
   if ((qqConfig.balanceAllowedOpenIds || []).length === 0) {
@@ -72,7 +85,10 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
   // Persistent message results handle redelivery, including failed sends.
   bot.use(messageFilter({ skipSelfEcho: true, dedup: false }));
   bot.use(mentionGate({ requireMentionInGroup: qqConfig.groupRequireMention }));
-  bot.use(contentSanitizer({ stripBotMention: true }));
+  bot.use(contentSanitizer({ stripBotMention: true, parseFaceTags: true, transform(content, ctx) {
+    const readable = content.replace(/<faceType=\d+,faceId="[^"]*",ext="[^"]*">/g, "［QQ 表情］");
+    return readable || (/\[<face,id=\d+\/?>]/.test(ctx.message.content ?? "") ? "［QQ 表情］" : "");
+  } }));
 
   bot.on("ready", () => {
     state.ready = true;
@@ -91,16 +107,13 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
   });
 
   const enqueue = createMessageQueue();
-  async function processMessage(msg) {
-    const text = msg.content?.trim();
-    if (!text) return;
-
+  async function processMessage(msg, text, attachments) {
     const key = conversationKey(msg);
     const requestId = `${key}:message:${msg.messageId}`;
     const replyWithoutNewReferences = (content) => {
       // An older replay or a command can show different IDs from the last AI turn.
       memory.clearRecordReferences(key, requestId);
-      return sendReply(bot, qqConfig, msg, content);
+      return sendReply(bot, msg, content);
     };
     const replyCommand = async (content) => {
       store?.saveMessageResult(msg.senderId, requestId, content);
@@ -129,7 +142,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
 
     if (text === "/help") {
       await replyCommand(
-        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。",
+        "我是 Qgent ✨ 可以陪你聊天、查天气、记笔记、记账和保存小确幸。可以说“回顾我这周的生活”“把账目 #3 改为 18 元”或“删除小确幸 #1”，删除记录前会请你确认。私聊或群聊里可以说“明天下午三点在这里提醒我取快递”“查看我的提醒”或“取消提醒 #3”。群里创建的提醒会发到原群。\n/prefs 查看和管理长期偏好，例如 /prefs 城市 杭州。私聊 /weather 管理天气订阅，/balance 查余额。/status 查看最近操作，/reset 清空临时聊天上下文。\n也可以直接发图片、表情包或语音。想用文字提问、让 Qgent 用语音回答，发 /voice 加上你的问题。",
       );
       return;
     }
@@ -155,7 +168,6 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         console.error("[balance] failed", { name: error?.name });
         await sendReply(
           bot,
-          qqConfig,
           msg,
           "余额暂时没查到，请稍后再试。",
         );
@@ -196,14 +208,27 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
         bot.sendTyping(msg.replyTarget, 20).catch(() => {});
       }
 
+      const { images, transcript } = attachments.length
+        ? await readQQMedia(attachments, ai, () => bot.tokenManager.getAccessToken(qqConfig.appId, qqConfig.appSecret))
+        : { images: [], transcript: "" };
+      const voiceCommand = /^\/voice(?:\s|$)/u.test(text);
+      const question = voiceCommand ? text.slice("/voice".length).trim() : text;
+      const prompt = question && transcript ? `${question}\n\n语音转写：${transcript}` : question || transcript;
+      if (!prompt && !images.length) {
+        await replyCommand(voiceCommand ? "在 /voice 后面加上你的问题，我会用语音回复。" : "这条附件暂时读不了，请试试发图片、QQ 语音或文字。");
+        return;
+      }
+      const voiceReply = voiceCommand || Boolean(transcript);
       const history = memory.get(key);
-      const recordTurn = new RecordTurn(text, lastRecords?.references);
+      const recordTurn = new RecordTurn(prompt, lastRecords?.references);
       let reminderTarget;
       if (msg.kind === "c2c") reminderTarget = { scope: "c2c", targetId: msg.senderId };
       if (msg.kind === "group" && msg.groupOpenid) reminderTarget = { scope: "group", targetId: msg.groupOpenid };
       const answer = await ai.chat({
         history,
-        prompt: text,
+        prompt,
+        images,
+        voiceReply,
         userId: msg.senderId,
         requestId,
         recordTurn,
@@ -212,8 +237,10 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       });
       // Save before sending: QQ failures must never rerun a completed write.
       store?.saveMessageResult(msg.senderId, requestId, answer);
-      memory.appendTurn(key, text, answer, { ...recordTurn.state, requestId });
-      await sendReply(bot, qqConfig, msg, answer);
+      const memoryPrompt = images.length ? `［收到 ${images.length} 张图片］${prompt ? `\n${prompt}` : ""}` : prompt;
+      memory.appendTurn(key, memoryPrompt, answer, { ...recordTurn.state, requestId });
+      if (voiceReply) await sendVoiceReply(bot, ai, msg, answer);
+      else await sendReply(bot, msg, answer);
 
       state.messagesProcessed += 1;
       state.lastMessageAt = new Date().toISOString();
@@ -226,7 +253,7 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
       console.error("[message] failed", { name: error?.name, status: error?.status });
       try {
         const saved = store?.getWriteReceipts(msg.senderId, requestId) ?? error.savedResults ?? [];
-        await sendReply(bot, qqConfig, msg, saved.length
+        await sendReply(bot, msg, error instanceof MediaInputError ? error.message : saved.length
           ? `这次处理或回复未完整完成。${savedStatus(saved)} 也可发送 /status 查看。`
           : "这次处理未完成，没有确认保存成功；请先查询记录或发送 /status 核对，再决定是否重试。");
       } catch (replyError) {
@@ -236,26 +263,29 @@ export function createQQBot({ qqConfig, ai, balance, memory, state, store = ai.s
   }
 
   bot.on("message", async (_ctx, msg) => {
-    if (typeof msg.content !== "string" || !msg.content.trim() || msg.senderIsBot) return;
+    if ((msg.kind !== "c2c" && msg.kind !== "group") || !msg.replyTarget || msg.senderIsBot) return;
+    const text = typeof msg.content === "string" ? msg.content.trim() : "";
+    const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+    if (!text && !attachments.length) return;
     if (typeof msg.senderId !== "string" || !msg.senderId.trim() ||
         typeof msg.messageId !== "string" || !msg.messageId.trim()) {
       console.warn("[message] missing sender or message identity; ignored");
       return;
     }
     try {
-      if (msg.content.length > 8000) {
-        await sendReply(bot, qqConfig, msg, "消息太长啦，请拆成 8000 字符以内再发。");
+      if (text.length > 8000) {
+        await sendReply(bot, msg, "消息太长啦，请拆成 8000 字符以内再发。");
         return;
       }
       const rateKeys = [[`user:${msg.senderId}`, 20]];
       if (msg.kind === "group") rateKeys.push([`group:${msg.groupOpenid || msg.replyTarget?.targetId}`, 60]);
-      await enqueue(conversationKey(msg), rateKeys, () => processMessage(msg));
+      await enqueue(conversationKey(msg), rateKeys, () => processMessage(msg, text, attachments));
     } catch (error) {
       state.lastError = "QQ message processing or delivery failed";
       console.error("[message] processing or delivery failed", { name: error?.name });
       // Queue errors are controlled text; never send raw SDK errors or stacks.
       if (error?.message === "消息队列已满，请稍后再试。" || error?.message === "消息太频繁，请一分钟后再试。") {
-        try { await sendReply(bot, qqConfig, msg, error.message); } catch { console.error("[qq] busy reply failed"); }
+        try { await sendReply(bot, msg, error.message); } catch { console.error("[qq] busy reply failed"); }
       }
     }
   });

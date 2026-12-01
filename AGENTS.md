@@ -21,7 +21,7 @@ Qgent 主要服务个人日常生活场景，包括但不限于：
 - 笔记
 - 生活小确幸记录
 - 一次性提醒，待办仍在规划中
-- 后续可扩展图片理解、语音、更多工具
+- QQ 图片理解、表情和语音对话
 
 核心原则：
 
@@ -60,8 +60,6 @@ SDK 及其文档仅提供接入参考；具体功能、接口约束、权限和�
 - WebSocket Gateway
 - QQ C2C 私聊
 - QQ 群聊
-- Guild
-- DM
 - QQ OpenAPI
 - 自定义菜单
 
@@ -92,6 +90,7 @@ deepseek-v4-pro
 - DeepSeek Responses API
 - Web Search
 - Function Calling / Tools
+- DeepSeek 图像输入、语音识别与合成
 
 ### 数据
 
@@ -136,6 +135,7 @@ qq-deepseek-bot/
 │   ├── qqbot.js
 │   ├── deepseek.js
 │   ├── memory.js
+│   ├── media.js
 │   ├── records.js
 │   ├── preferences.js
 │   ├── dates.js
@@ -200,8 +200,8 @@ QQ 消息接入层。
 
 - C2C
 - 群聊
-- Guild
-- DM
+- QQ 自定义 Markdown 回复及纯文本回退
+- 图片、表情和语音接收与回复
 - @机器人规则
 - 消息去重
 - 防自回声
@@ -254,6 +254,10 @@ AI 调用层。
 `/reset` 只清空这里的数据。
 
 不要让 `/reset` 删除 SQLite 持久化数据。
+
+### `src/media.js`
+
+处理 QQ 图片和语音附件，限制下载来源、大小与时间。语音兼容 QQ WAV 与 SILK，经 DeepSeek 识别或使用平台参考转写。合成语音编码为 SILK 后由 QQ 接入层发送。会话历史保留文字与图片占位。
 
 ---
 
@@ -868,18 +872,18 @@ docker compose logs --tail=200 qq-deepseek-bot
 ### C2C
 
 - 普通文本可以回复
+- Markdown 标题、加粗和列表可渲染
+- 无正文图片、QQ 表情和语音有响应，语音回复可播放
 - `/reset`
 - `/help`
 
 ### Group
 
 - `GROUP_REQUIRE_MENTION=true` 时不 @ 不回复
-- @机器人时回复
+- @机器人时回复，Markdown 可渲染
+- 图片表情包、语音和 `/voice` 按群聊 @ 规则处理
 - 不回复自己的消息
-
-### Guild / DM
-
-- 不影响现有回复能力
+- 到期提醒使用主动纯文本消息
 
 ### Menu
 
@@ -1005,10 +1009,9 @@ AGENTS.md 如果架构规则发生变化也应同步更新。
 
 体验增强：
 
-- C2C 流式回复
+- 图片、表情和语音真机验收
 - 群聊指令面板
-- 图片理解
-- 语音
+- C2C 流式回复暂缓
 
 ### P4
 

@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { dispatchEvent, pcmToWav } from "@tencent-connect/qqbot-nodejs/protocol";
+import { isSilk } from "silk-wasm";
+import { DeepSeekClient } from "../src/deepseek.js";
+import { ConversationMemory } from "../src/memory.js";
+import { createQQBot } from "../src/qqbot.js";
+import { encodeQQVoice } from "../src/media.js";
+
+const pcm = Buffer.alloc(24_000 * 2);
+const wav = pcmToWav(pcm, 24_000);
+const photo = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+
+function setup(t, getMedia) {
+  const requests = [];
+  const llm = [];
+  const ai = new DeepSeekClient({ apiKey: "deepseek-test", baseURL: "https://api.deepseek.com", model: "deepseek-v4-pro", systemPrompt: "test" });
+  ai.client.responses.create = async (request) => {
+    llm.push(request);
+    return { output_text: "收到，**这是回答**。" };
+  };
+  const memory = new ConversationMemory();
+  const bot = createQQBot({ ai, memory, state: { messagesProcessed: 0 },
+    qqConfig: { appId: "test", appSecret: "qq-test", balanceAllowedOpenIds: ["alice"], groupRequireMention: true } });
+  t.mock.method(bot.tokenManager, "getAccessToken", async () => "qq-token");
+  t.mock.method(bot, "sendTyping", async () => {});
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { hostname, pathname } = new URL(url);
+    const body = typeof options.body === "string" ? JSON.parse(options.body) : options.body;
+    const request = { hostname, pathname, body, headers: new Headers(options.headers) };
+    requests.push(request);
+    const custom = await getMedia?.(request);
+    if (custom) return custom;
+    if (pathname.endsWith("/files")) return Response.json({ file_info: "qq-file", ttl: 30 });
+    if (pathname.endsWith("/messages")) return Response.json({ id: "qq-message" });
+    assert.fail(`Unexpected request to ${hostname}${pathname}`);
+  });
+
+  const c2c = (message) => bot.handleInboundMessage(dispatchEvent("C2C_MESSAGE_CREATE", {
+    id: "private", author: { user_openid: "alice" }, ...message,
+  }, "test").msg);
+  const group = (message, at = true) => bot.handleInboundMessage(dispatchEvent(at ? "GROUP_AT_MESSAGE_CREATE" : "GROUP_MESSAGE_CREATE", {
+    id: "group", group_openid: "g", author: { member_openid: "alice" }, ...message,
+  }, "test").msg);
+  return { c2c, group, llm, requests, memory };
+}
+
+test("attachment-only images and group stickers use vision with no attachment data in history", async (t) => {
+  const h = setup(t, ({ pathname, headers }) => {
+    if (pathname !== "/download") return;
+    assert.equal(headers.get("authorization"), "QQBot qq-token");
+    return new Response(photo);
+  });
+  const attachments = [{ content_type: "image/gif", url: "//multimedia.nt.qq.com.cn/download?rkey=temporary" }];
+  await h.c2c({ attachments });
+  assert.equal(h.llm[0].model, "deepseek-flash");
+  assert.deepEqual(h.llm[0].tools, []);
+  assert.equal(h.llm[0].stream, false);
+  assert.deepEqual(h.llm[0].input.at(-1).content[1], { type: "input_image", image_url: `data:image/gif;base64,${photo.toString("base64")}` });
+  assert.equal(h.memory.get("c2c:alice")[0].content, "［收到 1 张图片］");
+  await h.group({ content: "这个表情是什么意思？", attachments }, false);
+  assert.equal(h.llm.length, 1);
+  await h.group({ content: "<@test> 这个表情是什么意思？", attachments });
+  assert.equal(h.llm[1].input.at(-1).content[0].text, "这个表情是什么意思？");
+  assert.equal(h.requests.at(-1).pathname, "/v2/groups/g/messages");
+});
+
+test("QQ face-only messages reach chat with readable text", async (t) => {
+  const h = setup(t);
+  const metadata = Buffer.from(JSON.stringify({ text: "大笑" })).toString("base64");
+  for (const [content, expected] of [
+    ["[<face,id=16/>]", "👍"],
+    ["[<face,id=9999/>]", "［QQ 表情］"],
+    [`<faceType=1,faceId="99",ext="${metadata}">`, "【表情: 大笑】"],
+  ]) {
+    await h.c2c({ id: content, content });
+    assert.equal(h.llm.at(-1).input.at(-1).content, expected);
+    assert.equal(h.requests.at(-1).pathname, "/v2/users/alice/messages");
+  }
+});
+
+test("speech transcribes WAV and original SILK and replies as QQ voice media", async (t) => {
+  const silk = await encodeQQVoice(pcm);
+  const h = setup(t, async ({ pathname, headers, body }) => {
+    if (pathname === "/voice.wav") return new Response(wav);
+    if (pathname === "/expired.wav") return new Response(null, { status: 404 });
+    if (pathname === "/voice.silk") return new Response(silk);
+    if (pathname === "/v1/tools/asr") {
+      assert.equal(headers.get("authorization"), "Bearer deepseek-test");
+      const file = body.get("file");
+      assert.equal(file.type, "audio/wav");
+      assert.equal(Buffer.from(await file.arrayBuffer()).toString("ascii", 8, 12), "WAVE");
+      return Response.json({ text: "今天天气怎么样？" });
+    }
+    if (pathname === "/v1/tools/tts") {
+      assert.equal(headers.get("authorization"), "Bearer deepseek-test");
+      assert.deepEqual(body, { text: "收到，**这是回答**。", format: "pcm", filter_markdown: true });
+      return new Response(pcm, { headers: { "Content-Type": "audio/pcm" } });
+    }
+  });
+  await h.c2c({ content: "", attachments: [{ content_type: "voice", voice_wav_url: "https://multimedia.nt.qq.com.cn/voice.wav" }] });
+  await h.group({ attachments: [{ content_type: "voice", voice_wav_url: "https://multimedia.nt.qq.com.cn/expired.wav",
+    url: "https://gchat.qpic.cn/voice.silk" }] });
+  for (const request of h.llm) assert.equal(request.input.at(-1).content, "今天天气怎么样？");
+  assert.equal(h.llm.length, 2);
+  for (const [scope, msg_id] of [["users/alice", "private"], ["groups/g", "group"]]) {
+    const upload = h.requests.find(({ pathname }) => pathname === `/v2/${scope}/files`);
+    assert.equal(upload.body.file_type, 3);
+    assert.equal(upload.body.srv_send_msg, false);
+    assert.ok(isSilk(Buffer.from(upload.body.file_data, "base64")));
+    const sent = h.requests.find(({ pathname }) => pathname === `/v2/${scope}/messages`);
+    assert.equal(sent.body.msg_type, 7);
+    assert.equal(sent.body.msg_id, msg_id);
+    assert.deepEqual(sent.body.media, { file_info: "qq-file" });
+  }
+});
+
+test("speech and TTS failures give a useful text response without fetching untrusted URLs", async (t) => {
+  const h = setup(t, ({ pathname }) => {
+    if (pathname === "/v1/tools/tts") return new Response(null, { status: 503 });
+  });
+  await h.c2c({ id: "bad-image", attachments: [{ content_type: "image/png", url: "https://private.example.com/image" }] });
+  assert.equal(h.llm.length, 0);
+  assert.match(h.requests.at(-1).body.markdown.content, /图片暂时读不到/);
+  const attachment = { content_type: "voice", url: "http://gchat.qpic.cn/voice" };
+  await h.c2c({ id: "bad-voice", attachments: [attachment] });
+  assert.match(h.requests.at(-1).body.markdown.content, /语音暂时无法识别/);
+  await h.c2c({ id: "reference", attachments: [{ ...attachment, asr_refer_text: "语音的参考转写" }] });
+  assert.equal(h.llm.at(-1).input.at(-1).content, "语音的参考转写");
+  await h.c2c({ id: "explicit", content: "/voice 说个笑话" });
+  assert.equal(h.llm.at(-1).input.at(-1).content, "说个笑话");
+  assert.match(h.requests.at(-1).body.markdown.content, /语音暂时发不出去.*文字版/s);
+  assert.ok(h.requests.every(({ pathname }) => ["/v1/tools/tts", "/v2/users/alice/messages"].includes(pathname)));
+});

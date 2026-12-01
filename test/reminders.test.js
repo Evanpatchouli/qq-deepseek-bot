@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createQQBot } from "../src/qqbot.js";
+import { createQQBot, sendPlainText } from "../src/qqbot.js";
 import { dispatchDueReminder, reminderTimestamp, runReminderScheduler } from "../src/reminders.js";
 import { QgentStore } from "../src/storage.js";
 import { executeQgentTool, qgentTools, reminderToolNames } from "../src/tools.js";
@@ -208,8 +208,8 @@ test("SDK posts proactive plain text to the documented endpoints without reply o
   });
   for (const [target, endpoint] of [[alice, "/v2/users/alice/messages"], [group, "/v2/groups/group-one/messages"]]) {
     const { id } = store.addReminder("alice", argsAt(), target);
-    await dispatchDueReminder({ store, now: () => tomorrow, send: (to, text) => bot.sendText(to, text) });
-    assert.deepEqual(posts.at(-1), { path: endpoint, method: "POST", body: { msg_type: 0, content: `提醒 #${id}：取快递` } });
+    await dispatchDueReminder({ store, now: () => tomorrow, send: (to, text) => sendPlainText(bot, to, text) });
+    assert.deepEqual(posts.at(-1), { path: endpoint, method: "POST", body: { msg_type: 0, msg_seq: 1, content: `提醒 #${id}：取快递` } });
     assert.equal(byId(store, id, target).status, "sent");
   }
   assert.equal(posts.length, 2);
